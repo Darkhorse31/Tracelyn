@@ -1,8 +1,6 @@
 //! Only read-only commands. Dynamic values are single-quoted, never interpreted as shell code.
 use super::model::{Credentials, Target};
-pub fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
+pub(crate) use crate::ssh::quote_arg as quote;
 
 pub fn database(engine: &str, target: &Target, credentials: &Credentials) -> String {
     database_command(engine, target, credentials, false)
@@ -128,11 +126,11 @@ fn database_command(
         .collect::<String>();
     if !target.container.is_empty() {
         return format!(
-            "docker exec{docker_env} {} {cli}{args}",
+            "docker exec{docker_env} -- {} {cli}{args}",
             quote(&target.container)
         );
     }
-    format!("if command -v {cli} >/dev/null 2>&1; then env {env} {cli}{args}; elif command -v docker >/dev/null 2>&1; then c=$(docker ps --format '{{{{.Names}}}} {{{{.Image}}}}' | awk 'tolower($2) ~ /{image}/ {{print $1; exit}}'); if [ -n \"$c\" ]; then docker exec{docker_env} \"$c\" {cli}{args}; else echo 'Client and matching database container not installed' >&2; exit 127; fi; else echo 'Database CLI not installed' >&2; exit 127; fi")
+    format!("if command -v {cli} >/dev/null 2>&1; then env {env} {cli}{args}; elif command -v docker >/dev/null 2>&1; then c=$(docker ps --format '{{{{.Names}}}} {{{{.Image}}}}' | awk 'tolower($2) ~ /{image}/ {{print $1; exit}}'); if [ -n \"$c\" ]; then docker exec{docker_env} -- \"$c\" {cli}{args}; else echo 'Client and matching database container not installed' >&2; exit 127; fi; else echo 'Database CLI not installed' >&2; exit 127; fi")
 }
 
 pub fn rabbitmq(credentials: &Credentials, target: &Target) -> String {
@@ -156,7 +154,14 @@ pub const KAFKA: &str = r#"topics=$(command -v kafka-topics || command -v kafka-
 pub const HAPROXY: &str = r#"for socket in /run/haproxy/admin.sock /var/run/haproxy.sock /var/lib/haproxy/stats; do if [ -S "$socket" ]; then if command -v socat >/dev/null 2>&1; then printf 'show stat\n' | socat -T 4 - UNIX-CONNECT:"$socket"; exit $?; elif command -v nc >/dev/null 2>&1; then printf 'show stat\n' | nc -w 4 -U "$socket"; exit $?; fi; fi; done; curl --silent --show-error --fail --max-time 5 'http://127.0.0.1:8404/stats;csv'"#;
 pub const NGINX: &str = "nginx -T 2>&1";
 pub const NGINX_FILES: &str = r#"for f in /etc/nginx/nginx.conf /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*; do if [ -f "$f" ] && [ -r "$f" ]; then printf '\n# %s\n' "$f"; cat -- "$f"; fi; done"#;
-pub const PRESENCE: &str = r#"echo '---bins---'; for b in haproxy traefik caddy nginx apache2 httpd mysql mariadbd psql postgres mongod mongosh docker kubectl k3s fail2ban-client rabbitmqctl kafka-topics redis-server; do command -v "$b" >/dev/null 2>&1 && echo "$b"; done; echo '---units---'; for u in haproxy traefik caddy nginx apache2 mysql mariadb postgresql mongod docker redis-server rabbitmq-server fail2ban; do if systemctl list-unit-files "${u}.service" --no-legend --no-pager 2>/dev/null | grep -q "$u"; then st=$(systemctl is-active "$u" 2>/dev/null || true); echo "$u ${st:-unknown}"; fi; done; echo '---ss---'; ss -ltnpH 2>/dev/null || true; echo '---docker---'; docker ps --format '{{.Image}} {{.Names}}' 2>/dev/null || true"#;
+pub fn presence(kubernetes_enabled: bool) -> String {
+    [
+        "echo '---bins---'; for b in haproxy traefik caddy nginx apache2 httpd mysql mariadbd psql postgres mongod mongosh docker",
+        if kubernetes_enabled { " kubectl k3s" } else { "" },
+        r#" fail2ban-client rabbitmqctl kafka-topics redis-server; do command -v "$b" >/dev/null 2>&1 && echo "$b"; done; echo '---units---'; for u in haproxy traefik caddy nginx apache2 mysql mariadb postgresql mongod docker redis-server rabbitmq-server fail2ban; do if systemctl list-unit-files "${u}.service" --no-legend --no-pager 2>/dev/null | grep -q "$u"; then st=$(systemctl is-active "$u" 2>/dev/null || true); echo "$u ${st:-unknown}"; fi; done; echo '---ss---'; ss -ltnpH 2>/dev/null || true; echo '---docker---'; docker ps --format '{{.Image}} {{.Names}}' 2>/dev/null || true"#,
+    ]
+    .concat()
+}
 pub const TRAEFIK: &str =
     "curl --silent --show-error --fail --max-time 5 http://127.0.0.1:8080/api/http/services";
 pub const CADDY: &str =

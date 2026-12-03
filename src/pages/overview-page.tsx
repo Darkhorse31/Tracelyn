@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { ServerCard } from "@/components/servers/server-card";
+import { HostKeyDialog } from "@/components/servers/host-key-dialog";
 import { InfraSummaryCard } from "@/components/infra/summary-card";
 import { ServerFormDialog } from "@/components/servers/server-form-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -69,14 +70,21 @@ export function OverviewPage() {
   const metricsById = useOverviewMetrics(true);
   const [addOpen, setAddOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [requestedConnection, setRequestedConnection] = useState<string | null>(null);
+  const requestedStatus = requestedConnection ? statusById.get(requestedConnection) : undefined;
+
+  useEffect(() => {
+    if (requestedStatus?.status === "connected") setRequestedConnection(null);
+  }, [requestedStatus]);
 
   const sorted = sortServers(servers, statusById, metricsById);
 
   const handleConnect = async (id: string) => {
+    setRequestedConnection(null);
     setBusyId(id);
     try {
-      await connect(id);
-      toast.success("Connected");
+      const status = await connect(id);
+      if (status.status !== "connected") setRequestedConnection(id);
     } catch (err) {
       toast.error("Connection failed", { description: String(err) });
     } finally {
@@ -85,6 +93,7 @@ export function OverviewPage() {
   };
 
   const handleDisconnect = async (id: string) => {
+    if (requestedConnection === id) setRequestedConnection(null);
     setBusyId(id);
     try {
       await disconnect(id);
@@ -155,6 +164,14 @@ export function OverviewPage() {
       </div>
       {selectedServerId && <InfraSummaryCard serverId={selectedServerId} />}
       <ServerFormDialog open={addOpen} onOpenChange={setAddOpen} />
+      {requestedConnection && requestedStatus?.hostKey && (
+        <HostKeyDialog
+          key={`${requestedConnection}:${requestedStatus.hostKey.fingerprint}`}
+          challenge={requestedStatus.hostKey}
+          onCancel={() => setRequestedConnection(null)}
+          onApproved={() => { void handleConnect(requestedConnection); }}
+        />
+      )}
     </div>
   );
 }

@@ -6,10 +6,24 @@ use crate::apps::parsers::docker::parse_docker_ps_json_lines;
 use crate::apps::parsers::pm2::parse_pm2_jlist;
 use crate::apps::parsers::systemd::{filter_to_custom_unit_files, parse_systemctl_list};
 use crate::apps::types::{AppKind, AppOrigin, AppStatus, TracelynApp};
-use crate::ssh::{run_command, SshSession};
+use crate::ssh::{quote_arg, run_command, validate_remote_path, SshSession};
 
 const PM2_HOME_PROBE: &str =
     "ls -d /root/.pm2 /home/*/.pm2 2>/dev/null | head -20";
+const PM2_LIST: &str = r#"socket="${PM2_HOME:-$HOME/.pm2}/rpc.sock"
+if [ -S "$socket" ] && [ -w "$socket" ] && grep -Fq -- " $socket" /proc/net/unix 2>/dev/null; then
+    pm2 jlist 2>/dev/null
+else
+    printf '[]\n'
+fi"#;
+
+fn pm2_for_home(home: &str) -> Option<String> {
+    validate_remote_path(home).ok()?;
+    let allowed = home == "/root/.pm2" || home.strip_prefix("/home/")
+        .and_then(|value| value.strip_suffix("/.pm2"))
+        .is_some_and(|dir| !dir.is_empty() && dir != "." && !dir.contains('/'));
+    allowed.then(|| format!("export PM2_HOME={}\n{PM2_LIST}", quote_arg(home)))
+}
 
 pub async fn discover_apps(
     session: &SshSession,
@@ -18,16 +32,13 @@ pub async fn discover_apps(
 ) -> Result<Vec<TracelynApp>, String> {
     let mut apps = Vec::new();
 
-    let pm2_json = run_remote(session, "pm2 jlist 2>/dev/null || echo '[]'").await?;
-    apps.extend(parse_pm2_jlist(server_id, &pm2_json));
+    if let Ok(pm2_json) = run_remote(session, PM2_LIST).await {
+        apps.extend(parse_pm2_jlist(server_id, &pm2_json));
+    }
 
     if let Ok(homes) = run_remote(session, PM2_HOME_PROBE).await {
         for home in homes.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
-            let cmd = format!(
-                "PM2_HOME={} sudo -n -E pm2 jlist 2>/dev/null || PM2_HOME={} pm2 jlist 2>/dev/null",
-                home,
-                home
-            );
+            let Some(cmd) = pm2_for_home(home) else { continue };
             if let Ok(extra) = run_remote(session, &cmd).await {
                 for app in parse_pm2_jlist(server_id, &extra) {
                     if !apps.iter().any(|a| a.name == app.name && a.kind == app.kind) {
@@ -58,19 +69,19 @@ pub async fn discover_apps(
 
     if let Ok(docker) = run_remote(
         session,
-        "sudo -n docker ps --format '{{json .}}' 2>/dev/null || docker ps --format '{{json .}}' 2>/dev/null",
+        "docker ps --format '{{json .}}' 2>/dev/null",
     )
     .await
     {
         apps.extend(parse_docker_ps_json_lines(server_id, &docker));
     }
 
-    let nginx_t = run_remote(session, "sudo -n nginx -T 2>/dev/null || nginx -T 2>/dev/null")
+    let nginx_t = run_remote(session, crate::webserver::NGINX_CONFIG_PROBE)
         .await
         .ok();
     let ss_out = run_remote(
         session,
-        "sudo -n ss -ltnpH 2>/dev/null || ss -ltnpH 2>/dev/null || ss -ltn",
+        "ss -ltnpH 2>/dev/null || ss -ltn",
     )
     .await
     .ok();
@@ -86,7 +97,7 @@ pub async fn discover_apps(
 
     if let Ok(apache) = run_remote(
         session,
-        "sudo -n apache2ctl -S 2>/dev/null || apache2ctl -S 2>/dev/null || sudo -n httpd -S 2>/dev/null || httpd -S 2>/dev/null",
+        "apache2ctl -S 2>/dev/null || httpd -S 2>/dev/null",
     )
     .await
     {
@@ -139,4 +150,20 @@ pub async fn discover_apps(
 
 async fn run_remote(session: &SshSession, cmd: &str) -> Result<String, String> {
     run_command(session, cmd).await.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pm2_home_from_discovery_is_quoted_and_requires_an_active_socket() {
+        let command = pm2_for_home("/home/Pat's account/.pm2").unwrap();
+        assert!(command.starts_with("export PM2_HOME='/home/Pat'\\''s account/.pm2'\n"));
+        assert!(command.contains(r#"[ -S "$socket" ]"#));
+        assert!(!command.contains("sudo"));
+        for path in ["/tmp/.pm2", "/home/user/extra/.pm2", "/home/../.pm2", "relative/.pm2"] {
+            assert!(pm2_for_home(path).is_none());
+        }
+    }
 }

@@ -69,3 +69,14 @@ Tracelyn/
     │   ├── storage/             # Local time-series and trace persistence schema & retention jobs
     │   └── webserver/           # Nginx/Apache log parser, route aggregator, and quantile engine
     └── tests/                   # Backend integration fixtures
+```
+
+## Supported Windows release
+
+Desktop support covers the latest verified Windows x64 release, currently tagged `v1.0.0`. The executable in that release reports `0.1.0`. Include the tag and asset name in bug reports, or the Git commit if you built Tracelyn from source. [Windows release](https://github.com/Darkhorse31/Tracelyn/releases/tag/v1.0.0)
+
+## Contributing and license
+
+The contributor guide covers Windows setup, local checks, and what to include in a pull request. [Contributor guide](CONTRIBUTING.md)
+
+Tracelyn's own code is available under the MIT License. Third-party components retain their respective licenses. [MIT License](LICENSE)

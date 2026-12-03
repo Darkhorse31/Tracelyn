@@ -5,18 +5,20 @@ pub mod ops;
 pub mod insight;
 pub mod intel;
 pub mod logs;
+mod profiles;
 pub mod redis;
 pub mod storage_alerts;
 pub mod webtraffic;
+#[cfg(test)]
+mod tests;
 
 use crate::config::{AuthType, ConfigError, ServerRecord};
-use crate::secrets::{delete_secrets, set_secret, SecretKind};
-use crate::ssh::{test_connection, ConnectionTestResult};
-use crate::state::{AppState, ConnectionStatus, ServerRuntime, ServerStatus};
-use serde::Deserialize;
+use crate::ssh::{approve_host_key, test_connection, ConnectionTestResult, HostKeyChallenge};
+use crate::state::{AppState, ServerRuntime, ServerStatus};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpsertServerInput {
     pub id: Option<String>,
@@ -31,7 +33,7 @@ pub struct UpsertServerInput {
     pub key_passphrase: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestConnectionInput {
     pub server_id: Option<String>,
@@ -65,40 +67,13 @@ pub fn upsert_server(
     state: State<AppState>,
     input: UpsertServerInput,
 ) -> Result<ServerRecord, String> {
-    let mut config = state.config.lock();
-    let record = if let Some(id) = input.id {
-        let record = ServerRecord {
-            id,
-            name: input.name,
-            host: input.host,
-            port: input.port,
-            username: input.username,
-            auth_type: input.auth_type,
-            key_path: input.key_path,
-            labels: input.labels,
-        };
-        config.upsert_server(record)
-    } else {
-        config.create_server(
-            input.name,
-            input.host,
-            input.port,
-            input.username,
-            input.auth_type,
-            input.key_path,
-            input.labels,
-        )
-    };
+    profiles::save(&mut state.config.lock(), input)
+}
 
-    if let Some(password) = input.password.filter(|p| !p.is_empty()) {
-        set_secret(&record.id, SecretKind::Password, &password).map_err(map_err)?;
-    }
-    if let Some(passphrase) = input.key_passphrase.filter(|p| !p.is_empty()) {
-        set_secret(&record.id, SecretKind::KeyPassphrase, &passphrase).map_err(map_err)?;
-    }
-
-    config.save().map_err(map_err)?;
-    Ok(record)
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRemoval {
+    cleanup_pending: bool,
 }
 
 #[tauri::command]
@@ -106,34 +81,30 @@ pub async fn delete_server(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-) -> Result<(), String> {
+) -> Result<ServerRemoval, String> {
+    let _lifecycle = state.server_lifecycle.lock().await;
+    profiles::remove(&mut state.config.lock(), &id)?;
     state.connections.disconnect(&id).await;
     state.ops.drop_server(&id).await;
-    crate::infra::remove_server_data(&state, &id)?;
-    let mut config = state.config.lock();
-    config.delete_server(&id).map_err(map_err)?;
-    config.save().map_err(map_err)?;
-    delete_secrets(&id);
-    drop(config);
-    state.set_runtime(
-        &id,
-        ServerRuntime {
-            status: ConnectionStatus::Disconnected,
-            os_info: None,
-            hostname: None,
-            last_error: None,
-        },
-    );
+    let cleanup_pending = {
+        let mut config = state.config.lock();
+        let db = state.metrics.lock();
+        if let Err(error) = crate::infra::finish_server_removals(&mut config, db.connection()) {
+            eprintln!("Server infrastructure cleanup will retry: {error}");
+        }
+        config.pending_infra_removals().contains(&id)
+    };
+    state.set_runtime(&id, ServerRuntime::default());
     let _ = app.emit("server-statuses", &state.all_statuses());
-    Ok(())
+    Ok(ServerRemoval { cleanup_pending })
 }
 
 #[tauri::command]
 pub async fn test_server_connection(
     state: State<'_, AppState>,
     input: TestConnectionInput,
-) -> Result<ConnectionTestResult, String> {
-    let server = resolve_server_input(&state, &input)?;
+) -> Result<ConnectionTestResult, ConnectionTestError> {
+    let server = resolve_server_input(&state, &input).map_err(ConnectionTestError::Message)?;
     let password_override = input.password.filter(|p| !p.is_empty());
     let key_passphrase_override = input.key_passphrase.filter(|p| !p.is_empty());
     test_connection(
@@ -142,6 +113,31 @@ pub async fn test_server_connection(
         key_passphrase_override,
         state.host_keys.clone(),
     )
+    .await
+    .map_err(|error| match error.host_key_challenge() {
+        Some(challenge) => ConnectionTestError::HostKey {
+            host_key: challenge.clone(),
+        },
+        None => ConnectionTestError::Message(error.to_string()),
+    })
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ConnectionTestError {
+    HostKey {
+        #[serde(rename = "hostKey")]
+        host_key: HostKeyChallenge,
+    },
+    Message(String),
+}
+
+#[tauri::command]
+pub async fn approve_ssh_host_key(
+    state: State<'_, AppState>,
+    review: HostKeyChallenge,
+) -> Result<(), String> {
+    approve_host_key(review, state.host_keys.clone())
         .await
         .map_err(map_err)
 }
@@ -152,6 +148,7 @@ pub async fn connect_server(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<ServerStatus, String> {
+    let _lifecycle = state.server_lifecycle.lock().await;
     let server = {
         let config = state.config.lock();
         config.get_server(&id).map_err(map_err)?.clone()
@@ -176,17 +173,11 @@ pub async fn disconnect_server(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<ServerStatus, String> {
+    let _lifecycle = state.server_lifecycle.lock().await;
+    state.config.lock().get_server(&id).map_err(map_err)?;
     state.connections.disconnect(&id).await;
     state.ops.drop_server(&id).await;
-    state.set_runtime(
-        &id,
-        ServerRuntime {
-            status: ConnectionStatus::Disconnected,
-            os_info: None,
-            hostname: None,
-            last_error: None,
-        },
-    );
+    state.set_runtime(&id, ServerRuntime::default());
     let _ = app.emit("server-statuses", &state.all_statuses());
     Ok(state
         .all_statuses()
@@ -206,8 +197,10 @@ pub fn unsubscribe_overview_metrics(state: State<AppState>) {
 }
 
 #[tauri::command]
-pub fn subscribe_server_metrics(state: State<AppState>, server_id: String) {
+pub fn subscribe_server_metrics(state: State<AppState>, server_id: String) -> Result<(), String> {
+    state.require_server(&server_id)?;
     state.event_hub.subscribe_server_detail(&server_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -216,8 +209,10 @@ pub fn unsubscribe_server_metrics(state: State<AppState>, server_id: String) {
 }
 
 #[tauri::command]
-pub fn subscribe_web_traffic(state: State<AppState>, server_id: String) {
+pub fn subscribe_web_traffic(state: State<AppState>, server_id: String) -> Result<(), String> {
+    state.require_server(&server_id)?;
     state.event_hub.subscribe_web_traffic(&server_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -226,8 +221,10 @@ pub fn unsubscribe_web_traffic(state: State<AppState>, server_id: String) {
 }
 
 #[tauri::command]
-pub fn subscribe_apm_metrics(state: State<AppState>, server_id: String) {
+pub fn subscribe_apm_metrics(state: State<AppState>, server_id: String) -> Result<(), String> {
+    state.require_server(&server_id)?;
     state.event_hub.subscribe_apm(&server_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -236,8 +233,10 @@ pub fn unsubscribe_apm_metrics(state: State<AppState>, server_id: String) {
 }
 
 #[tauri::command]
-pub fn subscribe_redis_metrics(state: State<AppState>, server_id: String) {
+pub fn subscribe_redis_metrics(state: State<AppState>, server_id: String) -> Result<(), String> {
+    state.require_server(&server_id)?;
     state.event_hub.subscribe_redis(&server_id);
+    Ok(())
 }
 
 #[tauri::command]

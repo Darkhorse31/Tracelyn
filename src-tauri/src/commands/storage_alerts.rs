@@ -39,6 +39,7 @@ pub fn query_metric_series(
     state: State<AppState>,
     input: QueryMetricsInput,
 ) -> Result<QueryResult, String> {
+    state.require_server(&input.server_id)?;
     query_metrics(
         &*state.metrics.lock(),
         &input.server_id,
@@ -58,6 +59,10 @@ pub fn list_alert_rules(state: State<AppState>) -> Result<Vec<AlertRule>, String
 
 #[tauri::command]
 pub fn upsert_alert_rule(state: State<AppState>, rule: AlertRule) -> Result<AlertRule, String> {
+    let config = state.config.lock();
+    if let Some(server_id) = &rule.server_id {
+        config.get_server(server_id).map_err(map_err)?;
+    }
     let store = state.metrics.lock();
     upsert_rule(store.connection(), &rule).map_err(map_err)?;
     Ok(rule)

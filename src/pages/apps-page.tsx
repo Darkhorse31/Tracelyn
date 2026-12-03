@@ -373,8 +373,9 @@ function AppFormDialog({
   onSave: (app: TracelynApp) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(app);
+  const fileSources = app.logSources.filter((source) => source.kind !== "journald" && source.kind !== "docker");
   const [paths, setPaths] = useState(
-    app.logSources.map((s) => s.path).filter(Boolean).join("\n"),
+    fileSources.map((source) => source.path).filter(Boolean).join("\n"),
   );
   const [saving, setSaving] = useState(false);
 
@@ -386,19 +387,23 @@ function AppFormDialog({
           onSubmit={(e) => {
             e.preventDefault();
             setSaving(true);
-            const logSources = paths
+            const customSources = paths
               .split("\n")
               .map((p) => p.trim())
               .filter(Boolean)
-              .map((path, i) => ({
+              .map((path, i) => fileSources.find((source) => source.kind !== "custom" && source.path === path) ?? ({
                 id: `custom-${i}`,
                 kind: "custom" as LogSourceKind,
                 path,
                 readable: true,
               }));
-            void onSave({ ...draft, origin: "manual", logSources, hidden: false }).finally(() =>
-              setSaving(false),
-            );
+            const logSources = [
+              ...app.logSources.filter((source) => source.kind === "journald" || source.kind === "docker"),
+              ...customSources,
+            ];
+            void onSave({ ...draft, origin: "manual", logSources, hidden: false })
+              .catch((error) => toast.error("Could not save application", { description: String(error) }))
+              .finally(() => setSaving(false));
           }}
         >
           <DialogHeader>

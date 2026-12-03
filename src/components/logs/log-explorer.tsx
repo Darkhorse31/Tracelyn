@@ -52,6 +52,7 @@ export function LogExplorer({
   title?: string;
 }) {
   const { apps } = useApps();
+  const serverApps = useMemo(() => apps.filter((app) => app.serverId === serverId), [apps, serverId]);
   const [levels, setLevels] = useState<LogLevel[]>(levelLock ?? []);
   const [pickedApps, setPickedApps] = useState<string[]>(lockedAppId ? [lockedAppId] : []);
   const [params] = useSearchParams();
@@ -68,8 +69,12 @@ export function LogExplorer({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [saved, setSaved] = useState<SavedFilter[]>(() => readSaved());
   const [saveName, setSaveName] = useState("");
-  const subscribeIds = lockedAppId ? [lockedAppId] : pickedApps;
-  const { lines, facets, sourceStatus, paused, togglePause, loading } = useLogStream(
+  const selectedApps = useMemo(
+    () => pickedApps.filter((id) => serverApps.some((app) => app.id === id)),
+    [pickedApps, serverApps],
+  );
+  const subscribeIds = lockedAppId ? [lockedAppId] : selectedApps;
+  const { lines, facets, sourceStatus, paused, togglePause, loading, error } = useLogStream(
     serverId,
     subscribeIds,
   );
@@ -99,7 +104,7 @@ export function LogExplorer({
     return lines.filter((line) => {
       if (requireHttp && line.httpStatus == null) return false;
       if (lockedAppId && line.appId !== lockedAppId) return false;
-      if (!lockedAppId && pickedApps.length && line.appId && !pickedApps.includes(line.appId)) {
+      if (!lockedAppId && selectedApps.length && line.appId && !selectedApps.includes(line.appId)) {
         return false;
       }
       if (levels.length && !levels.includes(line.level)) return false;
@@ -109,7 +114,7 @@ export function LogExplorer({
       if (pattern) return pattern.test(line.raw);
       return line.raw.toLowerCase().includes(needle);
     });
-  }, [lines, lockedAppId, pickedApps, levels, range, customStart, text, useRegex, regexError, exclude, requireHttp]);
+  }, [lines, lockedAppId, selectedApps, levels, range, customStart, text, useRegex, regexError, exclude, requireHttp]);
 
   const parentRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
@@ -261,7 +266,7 @@ export function LogExplorer({
 
       {!lockedAppId && (
         <div className="flex flex-wrap gap-3" role="group" aria-label="Applications">
-          {apps.map((app) => (
+          {serverApps.map((app) => (
             <label key={app.id} className="flex items-center gap-1.5 text-xs">
               <input
                 type="checkbox"
@@ -305,6 +310,7 @@ export function LogExplorer({
         ))}
       </div>
 
+      {error && <Notice tone="critical" title="Could not subscribe to logs">{error}</Notice>}
       {problems.map(([id, status]) => (
         <Notice
           key={id}

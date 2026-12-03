@@ -3,7 +3,7 @@ use crate::config::ConfigStore;
 use crate::connection::ConnectionManager;
 use crate::diagnostics::DiagnosticEntry;
 use crate::events::{EventHub, LogStreamSnapshot};
-use crate::ssh::HostKeyStore;
+use crate::ssh::{HostKeyChallenge, HostKeyStore};
 use crate::storage::{default_db_path, MetricStore};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -29,10 +29,12 @@ pub struct ServerStatus {
     pub os_info: Option<String>,
     pub hostname: Option<String>,
     pub last_error: Option<String>,
+    pub host_key: Option<HostKeyChallenge>,
 }
 
 pub struct AppState {
     pub config: Mutex<ConfigStore>,
+    pub server_lifecycle: AsyncMutex<()>,
     pub host_keys: Arc<AsyncMutex<HostKeyStore>>,
     pub event_hub: Arc<EventHub>,
     pub connections: ConnectionManager,
@@ -60,6 +62,7 @@ pub struct ServerRuntime {
     pub os_info: Option<String>,
     pub hostname: Option<String>,
     pub last_error: Option<String>,
+    pub host_key: Option<HostKeyChallenge>,
 }
 
 impl Default for ServerRuntime {
@@ -69,11 +72,26 @@ impl Default for ServerRuntime {
             os_info: None,
             hostname: None,
             last_error: None,
+            host_key: None,
         }
     }
 }
 
 impl AppState {
+    pub(crate) fn require_server(&self, server_id: &str) -> Result<(), String> {
+        self.config.lock().get_server(server_id).map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn cached_app(&self, server_id: &str, app_id: &str) -> Option<TracelynApp> {
+        self.apps_cache.lock().get(server_id)?.iter().find(|app| app.id == app_id).cloned()
+    }
+
+    pub(crate) fn app_id_on_other_server(&self, server_id: &str, app_id: &str) -> bool {
+        self.apps_cache.lock().iter().any(|(id, apps)| {
+            id != server_id && apps.iter().any(|app| app.id == app_id)
+        })
+    }
+
     pub fn new(
         config: ConfigStore,
         host_keys: Arc<AsyncMutex<HostKeyStore>>,
@@ -81,11 +99,22 @@ impl AppState {
         connections: ConnectionManager,
     ) -> Self {
         let metrics = MetricStore::open(default_db_path()).expect("failed to open metrics store");
+        Self::with_metrics(config, host_keys, event_hub, connections, metrics)
+    }
+
+    pub(crate) fn with_metrics(
+        config: ConfigStore,
+        host_keys: Arc<AsyncMutex<HostKeyStore>>,
+        event_hub: Arc<EventHub>,
+        connections: ConnectionManager,
+        metrics: MetricStore,
+    ) -> Self {
         if let Err(e) = crate::apps::migrate_app_registry(metrics.connection()) {
             eprintln!("app_registry migrate: {}", e);
         }
         Self {
             config: Mutex::new(config),
+            server_lifecycle: AsyncMutex::new(()),
             host_keys,
             event_hub,
             connections,
@@ -221,6 +250,7 @@ impl AppState {
                     os_info: rt.os_info,
                     hostname: rt.hostname,
                     last_error: rt.last_error,
+                    host_key: rt.host_key,
                 }
             })
             .collect()

@@ -21,6 +21,7 @@ export function useLogStream(serverId: string | null, appIds: string[]) {
   const [sourceStatus, setSourceStatus] = useState<Record<string, SourceStatus>>({});
   const [paused, setPaused] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const appKey = appIds.slice().sort().join(",");
 
   const publish = useCallback(() => {
@@ -32,6 +33,7 @@ export function useLogStream(serverId: string | null, appIds: string[]) {
     setLines([]);
     setFacets({ level: {}, appId: {} });
     setSourceStatus({});
+    setError(null);
     if (!serverId) {
       setLoading(false);
       return;
@@ -59,9 +61,17 @@ export function useLogStream(serverId: string | null, appIds: string[]) {
       `log-stream:${serverId}`,
       apply,
       async () => {
-        const cached = await getLogSnapshot(serverId);
-        if (cached && !cancelled) apply({ ...cached, incremental: false });
-        await subscribeLogStream(serverId, appIds.length ? appIds : undefined);
+        try {
+          const cached = await getLogSnapshot(serverId);
+          if (cancelled) return;
+          if (cached) apply({ ...cached, incremental: false });
+          await subscribeLogStream(serverId, appIds.length ? appIds : undefined);
+        } catch (cause) {
+          if (!cancelled) {
+            setError(String(cause));
+            setLoading(false);
+          }
+        }
       },
     );
     return () => {
@@ -80,5 +90,5 @@ export function useLogStream(serverId: string | null, appIds: string[]) {
     if (serverId) await setLogPaused(serverId, next);
   }, [serverId]);
 
-  return { lines, facets, sourceStatus, paused, togglePause, loading };
+  return { lines, facets, sourceStatus, paused, togglePause, loading, error };
 }

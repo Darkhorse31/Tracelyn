@@ -59,9 +59,7 @@ impl ConnectionManager {
                 &server_id,
                 ServerRuntime {
                     status: ConnectionStatus::Connecting,
-                    os_info: None,
-                    hostname: None,
-                    last_error: None,
+                    ..ServerRuntime::default()
                 },
             );
             emit_statuses(&app);
@@ -77,8 +75,10 @@ impl ConnectionManager {
     }
 
     pub async fn disconnect(&self, server_id: &str) {
-        if let Some(handle) = self.tasks.lock().await.remove(server_id) {
+        let handle = self.tasks.lock().await.remove(server_id);
+        if let Some(handle) = handle {
             handle.abort();
+            let _ = handle.await;
         }
     }
 }
@@ -124,6 +124,7 @@ async fn run_server_loop(
                             os_info,
                             hostname,
                             last_error: None,
+                            host_key: None,
                         },
                     );
                 }
@@ -143,6 +144,7 @@ async fn run_server_loop(
                             os_info: prev.os_info,
                             hostname: prev.hostname,
                             last_error: Some(err),
+                            host_key: None,
                         },
                     );
                     emit_statuses(&app);
@@ -154,10 +156,14 @@ async fn run_server_loop(
             }
             Err(err) => {
                 let msg = err.to_string();
+                let host_key = err.host_key_challenge().cloned();
+                let needs_verification = host_key.is_some();
                 if disconnected_since.is_none() {
                     disconnected_since = Some(Instant::now());
                 }
-                let status = if disconnected_since.unwrap().elapsed() >= OFFLINE_AFTER {
+                let status = if needs_verification {
+                    ConnectionStatus::Disconnected
+                } else if disconnected_since.unwrap().elapsed() >= OFFLINE_AFTER {
                     ConnectionStatus::Offline
                 } else {
                     ConnectionStatus::Degraded
@@ -172,6 +178,7 @@ async fn run_server_loop(
                         os_info: prev.os_info,
                         hostname: prev.hostname,
                         last_error: Some(msg),
+                        host_key,
                     },
                 );
                 emit_statuses(&app);
@@ -179,6 +186,9 @@ async fn run_server_loop(
                 let mut metrics = HashMap::new();
                 metrics.insert("server.connected".into(), 0.0);
                 evaluate_live_alerts(&app, &server_id, false, metrics);
+                if needs_verification {
+                    return;
+                }
             }
         }
 
@@ -201,6 +211,7 @@ async fn run_server_loop(
                         os_info: prev.os_info,
                         hostname: prev.hostname,
                         last_error: prev.last_error,
+                        host_key: None,
                     },
                 );
                 emit_statuses(&app);

@@ -21,9 +21,10 @@ import {
   SelectValue,
   SimpleSelect,
 } from "@/components/ui/select";
-import { inspectSshPrivateKey, listSshPrivateKeys } from "@/lib/api";
-import type { AuthType, ServerRecord } from "@/lib/types";
+import { hostKeyChallengeFromError, inspectSshPrivateKey, listSshPrivateKeys } from "@/lib/api";
+import type { AuthType, HostKeyChallenge, ServerRecord, TestConnectionInput } from "@/lib/types";
 import { useServersContext } from "@/contexts/servers-context";
+import { HostKeyDialog } from "./host-key-dialog";
 
 const defaultPort = 22;
 
@@ -60,8 +61,10 @@ export function ServerFormDialog({
   const [sshDir, setSshDir] = useState("");
   const [detectedKeys, setDetectedKeys] = useState<string[]>([]);
   const [keyMessage, setKeyMessage] = useState<string | null>(null);
+  const [verification, setVerification] = useState<{ challenge: HostKeyChallenge; input: TestConnectionInput } | null>(null);
 
   useEffect(() => {
+    setVerification(null);
     if (!open) return;
     if (server) {
       setName(server.name);
@@ -159,21 +162,27 @@ export function ServerFormDialog({
     return true;
   };
 
-  const handleTest = async () => {
-    if (!(await validate())) return;
+  const runTest = async (input: TestConnectionInput) => {
     setTesting(true);
     try {
-      const result = await testConnection(buildInput());
+      const result = await testConnection(input);
       toast.success("Connection successful", {
         description: result.hostname ?? result.osInfo.slice(0, 120),
       });
     } catch (err) {
-      toast.error("Connection failed", {
-        description: String(err),
-      });
+      const challenge = hostKeyChallengeFromError(err);
+      if (challenge) {
+        setVerification({ challenge, input });
+      } else {
+        toast.error("Connection failed", { description: String(err) });
+      }
     } finally {
       setTesting(false);
     }
+  };
+
+  const handleTest = async () => {
+    if (await validate()) await runTest(buildInput());
   };
 
   const handleSave = async () => {
@@ -203,13 +212,13 @@ export function ServerFormDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!testing && !saving) onOpenChange(next); }}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{server ? "Edit server" : "Add server"}</DialogTitle>
           <DialogDescription>
-            Credentials are stored in Windows Credential Manager. Host keys use
-            trust-on-first-use.
+            Credentials are stored in Windows Credential Manager. Verify the SSH
+            host key before the first sign-in.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
@@ -360,6 +369,7 @@ export function ServerFormDialog({
               type="button"
               variant="ghost"
               onClick={() => onOpenChange(false)}
+              disabled={testing || saving}
             >
               Cancel
             </Button>
@@ -370,6 +380,17 @@ export function ServerFormDialog({
           </div>
         </DialogFooter>
       </DialogContent>
+      {open && verification && (
+        <HostKeyDialog
+          key={verification.challenge.fingerprint}
+          challenge={verification.challenge}
+          onCancel={() => setVerification(null)}
+          onApproved={() => {
+            setVerification(null);
+            void runTest(verification.input);
+          }}
+        />
+      )}
     </Dialog>
   );
 }

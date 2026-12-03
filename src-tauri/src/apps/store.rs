@@ -1,5 +1,5 @@
 use crate::apps::types::TracelynApp;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -54,6 +54,31 @@ pub fn upsert_manual_app(conn: &Connection, app: &TracelynApp) -> Result<(), App
         params![app.server_id, app.id, json, now_ms],
     )?;
     Ok(())
+}
+
+pub(crate) fn registered_app(
+    conn: &Connection,
+    server_id: &str,
+    app_id: &str,
+) -> Result<Option<TracelynApp>, AppStoreError> {
+    let json: Option<String> = conn.query_row(
+        "SELECT json FROM app_registry WHERE server_id = ?1 AND app_id = ?2",
+        params![server_id, app_id],
+        |row| row.get(0),
+    ).optional()?;
+    Ok(json.map(|data| serde_json::from_str(&data)).transpose()?)
+}
+
+pub(crate) fn app_id_on_other_server(
+    conn: &Connection,
+    server_id: &str,
+    app_id: &str,
+) -> Result<bool, AppStoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_registry WHERE app_id = ?1 AND server_id != ?2)",
+        params![app_id, server_id],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn set_app_hidden(

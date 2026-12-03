@@ -4,6 +4,7 @@
 @import "@fontsource/jetbrains-mono/500.css";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@source not "../src-tauri/windows-notices";
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {

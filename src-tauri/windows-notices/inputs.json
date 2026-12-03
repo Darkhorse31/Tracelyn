@@ -1,0 +1,13 @@
+{
+  "inputs": {
+    "package-lock.json": "efe9d38ee2162f32490532d4cf9177f104ff38b617cc8dbd2e4f4638cdf63285",
+    "src-tauri/Cargo.lock": "1d4734b9c46d88095cc65bceb799d1c16b4092d3e68f47be45ca6c12003f2e31",
+    "src-tauri/about.toml": "bd2ebda759e5dfdb1af0ab7505abb8b2de0d3a3f44047bbb36dadf5dd0ec7ea3",
+    "src-tauri/windows-notices/upstream-licenses.json": "dcd844b217a1ddde12c8b4af610eb66fa724b3cd6d9a3c7387a676bd54b9798a",
+    "src/index.css package imports": "node_modules/@fontsource-variable/inter, node_modules/@fontsource/jetbrains-mono, node_modules/shadcn, node_modules/tailwindcss, node_modules/tw-animate-css"
+  },
+  "files": {
+    "THIRD-PARTY-NOTICES.txt": "ab1052e61143f95dea2d29a13001dfc901d4689a221fc70faa78c64cf83f18db",
+    "RUST-LIBRARY-COPYRIGHT.html": "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799"
+  }
+}

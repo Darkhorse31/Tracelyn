@@ -24,6 +24,14 @@ export interface ServerStatus {
   osInfo?: string | null;
   hostname?: string | null;
   lastError?: string | null;
+  hostKey?: HostKeyChallenge | null;
+}
+
+export interface HostKeyChallenge {
+  host: string;
+  port: number;
+  fingerprint: string;
+  previousFingerprint: string | null;
 }
 
 export interface ConnectionTestResult {

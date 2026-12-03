@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listenWhileMounted } from "@/lib/events";
 import {
   connectServer,
@@ -21,14 +21,16 @@ export function useServers() {
   const [statuses, setStatuses] = useState<ServerStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
+  const statusEventVersion = useRef(0);
 
   const refresh = useCallback(async () => {
+    const version = statusEventVersion.current;
     const [nextServers, nextStatuses] = await Promise.all([
       listServers(),
       listServerStatuses(),
     ]);
     setServers(nextServers);
-    setStatuses(nextStatuses);
+    if (statusEventVersion.current === version) setStatuses(nextStatuses);
     if (!selectedServerId && nextServers.length > 0) {
       setSelectedServerId(nextServers[0].id);
     }
@@ -51,6 +53,7 @@ export function useServers() {
   useEffect(
     () =>
       listenWhileMounted<ServerStatus[]>("server-statuses", (event) => {
+        statusEventVersion.current += 1;
         setStatuses(event.payload);
       }),
     [],
@@ -74,9 +77,10 @@ export function useServers() {
 
   const removeServer = useCallback(
     async (id: string) => {
-      await deleteServer(id);
+      const result = await deleteServer(id);
       if (selectedServerId === id) setSelectedServerId(null);
       await refresh();
+      return result;
     },
     [refresh, selectedServerId],
   );

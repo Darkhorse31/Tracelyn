@@ -138,6 +138,10 @@ export function ServerCard({
               <Skeleton key={i} className="h-[76px] rounded-lg" />
             ))}
           </div>
+        ) : status?.hostKey ? (
+          <p className="text-sm text-status-warning">
+            {status.hostKey.previousFingerprint ? "The SSH host key changed." : "Verify the SSH host key to connect."}
+          </p>
         ) : status?.osInfo ? (
           <p className="line-clamp-2 font-mono text-xs text-muted-foreground">
             {status.osInfo}
@@ -185,7 +189,7 @@ export function ServerCard({
             ) : (
               <PlugZap data-icon="inline-start" />
             )}
-            Connect
+            {status?.hostKey ? "Review SSH key" : "Connect"}
           </Button>
         )}
       </CardFooter>

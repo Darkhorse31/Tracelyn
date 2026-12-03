@@ -25,8 +25,11 @@ fn mode_on(state: &AppState) -> Result<bool, String> {
     operations_enabled(store.connection()).map_err(map_err)
 }
 
-fn read_only_error() -> String {
-    "Operations mode is off. The app stays read-only until you turn it on in Settings.".into()
+pub(super) fn require_operations(state: &AppState) -> Result<(), String> {
+    if !mode_on(state)? {
+        return Err("Operations mode is off. The app stays read-only until you turn it on in Settings.".into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,15 +216,22 @@ pub async fn ops_set_mode(state: State<'_, AppState>, enabled: bool) -> Result<(
 }
 
 #[tauri::command]
-pub fn ops_set_sudo_password(server_id: String, password: String) -> Result<(), String> {
+pub fn ops_set_sudo_password(
+    state: State<AppState>,
+    server_id: String,
+    password: String,
+) -> Result<(), String> {
     if password.is_empty() {
         return Err("Sudo password cannot be empty.".into());
     }
+    let config = state.config.lock();
+    config.get_server(&server_id).map_err(map_err)?;
     set_secret(&server_id, SecretKind::SudoPassword, &password).map_err(map_err)
 }
 
 #[tauri::command]
-pub fn ops_sudo_configured(server_id: String) -> Result<SudoStatus, String> {
+pub fn ops_sudo_configured(state: State<AppState>, server_id: String) -> Result<SudoStatus, String> {
+    state.require_server(&server_id)?;
     match get_secret(&server_id, SecretKind::SudoPassword) {
         Ok(_) => Ok(SudoStatus { configured: true }),
         Err(SecretError::NotFound(_)) => Ok(SudoStatus { configured: false }),
@@ -247,9 +257,7 @@ pub async fn ops_run(
     state: State<'_, AppState>,
     request: ActionRequest,
 ) -> Result<ActionOutcome, String> {
-    if !mode_on(&state)? {
-        return Err(read_only_error());
-    }
+    require_operations(&state)?;
     let (server, planned) = plan_from(&state, &request, true)?;
     let host_keys = state.host_keys.clone();
     let session = match state.ops.session_for(&server, host_keys).await {
@@ -409,9 +417,7 @@ pub async fn ops_terminal_open(
     state: State<'_, AppState>,
     request: TermOpen,
 ) -> Result<TermOpened, String> {
-    if !mode_on(&state)? {
-        return Err(read_only_error());
-    }
+    require_operations(&state)?;
     let server = {
         let config = state.config.lock();
         config.get_server(&request.server_id).map_err(map_err)?.clone()
@@ -425,9 +431,7 @@ pub async fn ops_terminal_open(
 
 #[tauri::command]
 pub async fn ops_terminal_write(state: State<'_, AppState>, request: TermWrite) -> Result<(), String> {
-    if !mode_on(&state)? {
-        return Err(read_only_error());
-    }
+    require_operations(&state)?;
     state.ops.write_tab(&request.tab_id, &request.data).await
 }
 
@@ -436,9 +440,7 @@ pub async fn ops_terminal_resize(
     state: State<'_, AppState>,
     request: TermResize,
 ) -> Result<(), String> {
-    if !mode_on(&state)? {
-        return Err(read_only_error());
-    }
+    require_operations(&state)?;
     state
         .ops
         .resize_tab(&request.tab_id, request.cols, request.rows)

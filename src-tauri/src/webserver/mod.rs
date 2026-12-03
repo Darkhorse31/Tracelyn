@@ -70,7 +70,7 @@ pub async fn detect_and_parse_config<E: RemoteExec>(
     match detected.kind {
         WebServerKind::Nginx => {
             let cfg = exec
-                .run_command("nginx -T 2>/dev/null || cat /etc/nginx/nginx.conf")
+                .run_command(NGINX_CONFIG_PROBE)
                 .await
                 .map_err(|e| e.to_string())?;
             detected.config = Some(parse_nginx_config(&cfg));
@@ -85,3 +85,13 @@ pub async fn detect_and_parse_config<E: RemoteExec>(
     }
     Ok(Some(detected))
 }
+
+// Read standard configuration files without invoking the server's config tester.
+pub(crate) const NGINX_CONFIG_PROBE: &str = r#"n=0
+for file in /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/* /usr/local/nginx/conf/nginx.conf; do
+    [ -f "$file" ] && [ -r "$file" ] || continue
+    head -c 65536 -- "$file"
+    printf '\n'
+    n=$((n + 1))
+    [ "$n" -lt 64 ] || break
+done"#;

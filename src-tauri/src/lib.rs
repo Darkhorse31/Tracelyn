@@ -19,6 +19,7 @@ mod ssh;
 mod state;
 mod storage;
 mod webserver;
+mod webview;
 
 #[cfg(test)]
 mod copy_guard;
@@ -39,10 +40,14 @@ pub fn run() {
     ));
     let event_hub = Arc::new(EventHub::new());
     let connections = ConnectionManager::new(host_keys.clone(), event_hub.clone());
-    let app_state = AppState::new(config, host_keys, event_hub.clone(), connections);
+    let app_state = AppState::new(config, host_keys, event_hub, connections);
+    app_builder(app_state)
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
 
+fn app_builder(app_state: AppState) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
@@ -55,6 +60,7 @@ pub fn run() {
             metrics_ingest::spawn_storage_maintenance(handle.clone());
             infra::setup(handle.clone()).map_err(std::io::Error::other)?;
             intel::spawn_scheduler(handle.clone());
+            webview::create_main_window(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -72,6 +78,7 @@ pub fn run() {
             commands::upsert_server,
             commands::delete_server,
             commands::test_server_connection,
+            commands::approve_ssh_host_key,
             commands::connect_server,
             commands::disconnect_server,
             commands::subscribe_overview_metrics,
@@ -165,6 +172,4 @@ pub fn run() {
             commands::ops::ops_terminal_resize,
             commands::ops::ops_terminal_close,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
 }
