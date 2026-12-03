@@ -141,7 +141,7 @@ The optimized packages were built locally with `npm.cmd run tauri -- build --ci 
 
 The registry and Containers checkpoint rebuilt both unsigned x64 debug packages. Extracted applications reference the current JavaScript and CSS bundles and report `0.1.0`. All three notice files matched by SHA-256 in both packages. Local extraction evidence is in `node_modules/.tracelyn-audit/results/tr0204-debug-bundled-notices.json`.
 
-The Windows workflow builds debug installers on repository pushes and runs an install, launch and uninstall smoke on a disposable GitHub-hosted Windows runner. The smoke verifies the installed executable's version, hashes the installed notices, waits for the application's bundled WebView and checks that uninstall removed the application and notices. The hosted installer result is pending. [Installer smoke](../../scripts/smoke-windows-installers.ps1) · [Windows workflow](../../.github/workflows/windows-ci.yml)
+The Windows workflow builds debug installers on repository pushes and runs an install, launch and uninstall smoke on a disposable GitHub-hosted Windows runner. The first run built both packages. The MSI installed and passed the version and notice checks, then the launch probe timed out. The smoke now reports the WebView probe response and app startup output, and runs MSI and NSIS as separate steps so each gets a result. [Initial hosted run](https://github.com/Darkhorse31/Tracelyn/actions/runs/47090453167) · [Installer smoke](../../scripts/smoke-windows-installers.ps1) · [Windows workflow](../../.github/workflows/windows-ci.yml)
 
 ## Regenerate Windows distribution notices
 

@@ -71,11 +71,16 @@ jobs:
         run: ./scripts/audit-rust.ps1
 
       - name: Build Windows debug installers
+        id: windows_installers
         if: github.event_name == 'push'
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
         run: npm.cmd run tauri -- build --debug --ci --no-sign -- --locked
 
-      - name: Smoke-test installed Windows packages
-        if: github.event_name == 'push'
-        run: ./scripts/smoke-windows-installers.ps1
+      - name: Smoke-test installed MSI
+        if: ${{ !cancelled() && steps.windows_installers.outcome == 'success' }}
+        run: ./scripts/smoke-windows-installers.ps1 -Format MSI
+
+      - name: Smoke-test installed NSIS
+        if: ${{ !cancelled() && steps.windows_installers.outcome == 'success' }}
+        run: ./scripts/smoke-windows-installers.ps1 -Format NSIS

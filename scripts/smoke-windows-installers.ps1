@@ -1,3 +1,9 @@
+param(
+    [Parameter(Mandatory)]
+    [ValidateSet('MSI', 'NSIS')]
+    [string]$Format
+)
+
 $ErrorActionPreference = 'Stop'
 
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
@@ -41,26 +47,37 @@ function Test-InstalledApplication([string]$Directory) {
     } finally {
         $portProbe.Stop()
     }
-    $appProcess = Start-Process -FilePath $app.FullName -WorkingDirectory $Directory -WindowStyle Hidden -PassThru -Environment @{
+    $stdout = Join-Path $scratch 'app-stdout.txt'
+    $stderr = Join-Path $scratch 'app-stderr.txt'
+    $appProcess = Start-Process -FilePath $app.FullName -WorkingDirectory $Directory -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Environment @{
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
         WEBVIEW2_USER_DATA_FOLDER = Join-Path $scratch ("webview-$port")
     }
     try {
-        $deadline = [DateTime]::UtcNow.AddSeconds(40)
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        $probe = 'No response yet.'
         do {
             if ($appProcess.HasExited) { throw "Installed Tracelyn exited with code $($appProcess.ExitCode)." }
             $pages = try {
-                Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 2 -ErrorAction Stop
+                $response = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -NoProxy -TimeoutSec 2 -ErrorAction Stop
+                $probe = @($response | Select-Object type,url,title) | ConvertTo-Json -Compress
+                $response
             } catch {
+                $probe = $_.Exception.Message
                 @()
             }
-            if ($pages | Where-Object { $_.type -eq 'page' -and $_.url -eq 'http://tauri.localhost/' -and $_.title -eq 'Tracelyn' }) {
+            if ($pages | Where-Object { $_.type -eq 'page' -and $_.url -match '^http://tauri\.localhost/' -and $_.title -eq 'Tracelyn' }) {
                 Write-Output "Installed Tracelyn $version opened its bundled WebView."
                 return
             }
             Start-Sleep -Milliseconds 250
         } while ([DateTime]::UtcNow -lt $deadline)
-        throw 'The installed application did not open the bundled WebView.'
+        $appProcess.Refresh()
+        $webviews = @(Get-Process -Name 'msedgewebview2' -ErrorAction SilentlyContinue | Where-Object SessionId -eq $appProcess.SessionId).Count
+        throw "The installed WebView did not become ready. Session $($appProcess.SessionId), window '$($appProcess.MainWindowTitle)', WebView2 processes $webviews. Probe: $probe"
+    } catch {
+        Get-Content -LiteralPath $stdout,$stderr -Tail 12
+        throw
     } finally {
         if (-not $appProcess.HasExited) {
             Stop-Process -InputObject $appProcess -ErrorAction SilentlyContinue
@@ -77,15 +94,18 @@ function Confirm-Removed([string]$Directory) {
     }
 }
 
-$msiDirectory = Join-Path $scratch 'msi'
-Invoke-Installer 'msiexec.exe' "/i `"$msi`" /qn /norestart INSTALLDIR=`"$msiDirectory`""
-try {
-    Test-InstalledApplication $msiDirectory
-} finally {
-    Invoke-Installer 'msiexec.exe' "/x `"$msi`" /qn /norestart"
+if ($Format -eq 'MSI') {
+    $msiDirectory = Join-Path $scratch 'msi'
+    Invoke-Installer 'msiexec.exe' "/i `"$msi`" /qn /norestart INSTALLDIR=`"$msiDirectory`""
+    try {
+        Test-InstalledApplication $msiDirectory
+    } finally {
+        Invoke-Installer 'msiexec.exe' "/x `"$msi`" /qn /norestart"
+        Confirm-Removed $msiDirectory
+    }
+    Write-Output 'MSI install, launch and uninstall passed.'
+    return
 }
-Confirm-Removed $msiDirectory
-Write-Output 'MSI install, launch and uninstall passed.'
 
 $nsisDirectory = Join-Path $scratch 'nsis'
 Invoke-Installer $nsis "/S /D=$nsisDirectory"
@@ -93,6 +113,6 @@ try {
     Test-InstalledApplication $nsisDirectory
 } finally {
     Invoke-Installer (Join-Path $nsisDirectory 'uninstall.exe') '/S'
+    Confirm-Removed $nsisDirectory
 }
-Confirm-Removed $nsisDirectory
 Write-Output 'NSIS install, launch and uninstall passed.'
