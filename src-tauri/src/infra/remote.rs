@@ -1,6 +1,7 @@
 use super::{capacity, cron, model::*, nginx, parsers, presence, scripts, store, InfraState};
 use crate::{metrics_ingest::now_ms, ssh::SshSession, state::AppState};
 use russh::ChannelMsg;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
@@ -177,18 +178,38 @@ async fn worker(
     name: &str,
     presence: Arc<Mutex<String>>,
 ) {
-    let Some(seconds) = app.state::<InfraState>().policy.remote_interval_secs(name) else {
+    let state = app.state::<InfraState>();
+    let infra = &*state;
+    let presence = &*presence;
+    poll_worker(
+        infra.policy.remote_interval_secs(name),
+        || infra.generation(server),
+        |previous: Option<Snapshot>| async move {
+            let next = poll(app, session, server, slots, name, previous.as_ref(), presence).await;
+            infra.put(server, next.clone());
+            next
+        },
+    )
+    .await;
+}
+
+async fn poll_worker<Sample>(
+    interval_secs: Option<u64>,
+    current_generation: impl Fn() -> u64,
+    mut sample: impl FnMut(Option<Snapshot>) -> Sample,
+) where
+    Sample: Future<Output = Snapshot>,
+{
+    let Some(seconds) = interval_secs else {
         return;
     };
     let mut previous: Option<Snapshot> = None;
     let mut generation = 0;
     loop {
-        let next = poll(app, session, server, slots, name, previous.as_ref(), &presence).await;
-        app.state::<InfraState>().put(server, next.clone());
-        previous = Some(next);
+        previous = Some(sample(previous).await);
         for _ in 0..seconds {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let current = app.state::<InfraState>().generation(server);
+            let current = current_generation();
             if generation != current {
                 generation = current;
                 break;
@@ -558,6 +579,50 @@ async fn probe_backends(session: &SshSession, slots: &Semaphore, rows: &mut [Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn disabled_kubernetes_stays_idle_when_docker_refreshes() {
+        use crate::infra::registry::{Policy, KUBERNETES};
+        use std::cell::Cell;
+
+        let policy = Policy {
+            kubernetes_enabled: false,
+        };
+        let generation = Cell::new(0);
+        let (sampled, mut samples) = tokio::sync::mpsc::unbounded_channel();
+        let record = &sampled;
+        let docker = poll_worker(
+            policy.remote_interval_secs("docker_infra"),
+            || generation.get(),
+            |previous: Option<Snapshot>| async move {
+                record.send(previous.is_some()).unwrap();
+                Snapshot::ok("docker_infra", vec![])
+            },
+        );
+        let kubernetes = || {
+            poll_worker(
+                policy.remote_interval_secs(KUBERNETES),
+                || panic!("disabled worker checked for refresh"),
+                |_| -> std::future::Ready<Snapshot> {
+                    panic!("disabled worker requested a sample")
+                },
+            )
+        };
+        let verify = async {
+            kubernetes().await;
+            assert_eq!(samples.recv().await, Some(false));
+            generation.set(1);
+            assert_eq!(samples.recv().await, Some(true));
+            kubernetes().await;
+        };
+        tokio::select! {
+            _ = docker => panic!("Docker worker exited before refresh"),
+            result = tokio::time::timeout(Duration::from_secs(10), verify) => {
+                result.expect("Docker did not sample on startup and manual refresh");
+            }
+        }
+    }
+
     #[test]
     fn explicit_error_states_and_no_secret_echo() {
         assert_eq!(

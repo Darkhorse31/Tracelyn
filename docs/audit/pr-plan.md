@@ -113,6 +113,8 @@ The locked Windows suite passed 176 regular Rust tests. The bundled WebView2 smo
 
 The next slice gives disabled collectors a dedicated `disabled` snapshot phase. The Containers page explains the disabled state without a sample timestamp. Containers and the Overview summary exclude disabled rows from their resource and attention counts. The browser checks cover the totals, Docker pagination and refresh alongside disabled Kubernetes in both themes. Native WebView2 checks query and refresh a disposable profile with both Kubernetes policies. The feature scope decision remains open. [Containers rendering](../../src/components/infra/resource-panel.tsx) · [Browser checks](../infra-ui-check.mjs)
 
+The production worker loop can now be tested with a recording sampler. With the Kubernetes policy disabled, the loop returned before sampling or waiting for refresh. The same test recorded Docker sampling on startup and again after a refresh generation change. The locked suite passed 177 regular Rust tests. Restricted-host command counts remain open. [Worker-loop test](../../src-tauri/src/infra/remote.rs)
+
 GitHub Windows CI passed on PR #3 at `df63173` and on its merged `main` commit `8acb7a6`. The checkpoint branch now also triggers Windows CI on push so future backup checkpoints receive hosted validation. [PR #3 Windows CI](https://github.com/Darkhorse31/Tracelyn/actions/runs/47086696842) · [Merged Windows CI](https://github.com/Darkhorse31/Tracelyn/actions/runs/47086740876)
 
 ### Proposed first cleanup after the security foundation
