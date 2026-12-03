@@ -1,4 +1,47 @@
 use super::{cron, model::*, nginx, parsers, scripts};
+
+#[test]
+fn removal_history_cleanup_rolls_back_on_sql_error_and_resumes_after_reload() {
+    use crate::config::{AuthType, ConfigError, ConfigStore, ServerRecord};
+
+    let path = std::env::temp_dir().join(format!("tracelyn-removal-{}.json", uuid::Uuid::new_v4()));
+    let mut config = ConfigStore::load_from(path.clone()).unwrap();
+    let profile = ServerRecord {
+        id: "removed-fixture".into(),
+        name: "Removed fixture".into(),
+        host: "fixture.invalid".into(),
+        port: 22,
+        username: "fixture".into(),
+        auth_type: AuthType::Key,
+        key_path: None,
+        labels: Vec::new(),
+    };
+    config.upsert_server(profile.clone()).unwrap();
+    config.delete_server(&profile.id).unwrap();
+    config.save().unwrap();
+
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    super::store::migrate(&db).unwrap();
+    db.execute_batch(
+        "INSERT INTO infra_checks VALUES ('removed-check', 'removed-fixture', '{}'), ('kept-check', 'kept-fixture', '{}');
+         INSERT INTO infra_check_results VALUES ('removed-check', 0, '{}'), ('kept-check', 0, '{}');
+         INSERT INTO infra_settings VALUES ('removed-fixture', 'mysql', '{}'), ('kept-fixture', 'mysql', '{}');
+         CREATE TRIGGER fixture_failure BEFORE DELETE ON infra_settings BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
+    ).unwrap();
+
+    let result_count = || db.query_row("SELECT count(*) FROM infra_check_results", [], |row| row.get::<_, i64>(0)).unwrap();
+    assert!(super::finish_server_removals(&mut config, &db).is_err());
+    assert_eq!(result_count(), 2);
+    let mut reloaded = ConfigStore::load_from(path.clone()).unwrap();
+    assert!(matches!(reloaded.upsert_server(profile.clone()), Err(ConfigError::RemovalPending)));
+    db.execute_batch("DROP TRIGGER fixture_failure").unwrap();
+    super::finish_server_removals(&mut reloaded, &db).unwrap();
+    assert_eq!(result_count(), 1);
+    assert_eq!(db.query_row("SELECT check_id FROM infra_check_results", [], |row| row.get::<_, String>(0)).unwrap(), "kept-check");
+    assert!(ConfigStore::load_from(path.clone()).unwrap().pending_infra_removals().is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_credentials_roundtrip_and_clear() {
@@ -9,7 +52,7 @@ fn windows_credentials_roundtrip_and_clear() {
         }
     }
     let server = format!("infra-fixture-{}", uuid::Uuid::new_v4());
-    let secret = Cleanup(super::entry(&server, "mysql").unwrap());
+    let secret = Cleanup(crate::secrets::credential_entry(&super::infra_account(&server, "mysql")).unwrap());
     secret
         .0
         .set_password(
@@ -88,7 +131,7 @@ fn nginx_upstreams_weight_disabled_direct_and_logs() {
     assert_eq!(rows[0].number("weight"), Some(3.));
     assert_eq!(rows[1].state, "down");
     assert_eq!(nginx::log_paths(config).len(), 2);
-    nginx::add_log_health(&mut rows, include_str!("fixtures/nginx.log"));
+    nginx::add_log_health(&mut rows, include_str!("fixtures/nginx-log.txt"));
     assert_eq!(rows[0].number("errorPercent"), Some(50.));
     assert_eq!(rows[0].number("recentConnectionErrors"), Some(1.));
 }
@@ -188,7 +231,7 @@ fn disk_all_mounts_ports_ipv6_and_process() {
 }
 #[test]
 fn security_logs_updates_bans_sessions() {
-    let rows = parsers::ssh_failures(include_str!("fixtures/auth.log"));
+    let rows = parsers::ssh_failures(include_str!("fixtures/auth-log.txt"));
     assert_eq!(rows[0].name, "198.51.100.4");
     assert_eq!(rows[0].number("attempts"), Some(2.));
     assert_eq!(rows.len(), 2);

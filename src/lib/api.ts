@@ -15,6 +15,7 @@ import type { ApmData, EndpointRow } from "@/lib/apm-types";
 import type { LiveLogLine, WebTrafficMetrics } from "@/lib/web-traffic-types";
 import type {
   ConnectionTestResult,
+  HostKeyChallenge,
   ServerRecord,
   ServerStatus,
   TestConnectionInput,
@@ -33,7 +34,7 @@ export async function upsertServer(input: UpsertServerInput): Promise<ServerReco
   return invoke<ServerRecord>("upsert_server", { input });
 }
 
-export async function deleteServer(id: string): Promise<void> {
+export async function deleteServer(id: string): Promise<{ cleanupPending: boolean }> {
   return invoke("delete_server", { id });
 }
 
@@ -41,6 +42,30 @@ export async function testServerConnection(
   input: TestConnectionInput,
 ): Promise<ConnectionTestResult> {
   return invoke<ConnectionTestResult>("test_server_connection", { input });
+}
+
+export async function approveSshHostKey(review: HostKeyChallenge): Promise<void> {
+  return invoke("approve_ssh_host_key", { review });
+}
+
+export function hostKeyChallengeFromError(error: unknown): HostKeyChallenge | null {
+  if (typeof error !== "object" || error === null || !("hostKey" in error)) return null;
+  const challenge = error.hostKey;
+  if (
+    typeof challenge !== "object" ||
+    challenge === null ||
+    !("host" in challenge && typeof challenge.host === "string") ||
+    !("port" in challenge && typeof challenge.port === "number") ||
+    !("fingerprint" in challenge && typeof challenge.fingerprint === "string") ||
+    !("previousFingerprint" in challenge &&
+      (challenge.previousFingerprint === null || typeof challenge.previousFingerprint === "string"))
+  ) return null;
+  return {
+    host: challenge.host,
+    port: challenge.port,
+    fingerprint: challenge.fingerprint,
+    previousFingerprint: challenge.previousFingerprint,
+  };
 }
 
 export async function connectServer(id: string): Promise<ServerStatus> {

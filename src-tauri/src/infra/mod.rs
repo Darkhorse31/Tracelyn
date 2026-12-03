@@ -12,7 +12,9 @@ mod store;
 mod tests;
 
 use crate::{
+    config::ConfigStore,
     diagnostics::{DiagnosticEntry, DiagnosticStatus},
+    secrets::{infra_account, read_account, with_credential_changes, INFRA_ENGINES},
     state::{AppState, ConnectionStatus},
 };
 use model::*;
@@ -172,64 +174,52 @@ impl InfraState {
 pub fn setup(app: AppHandle) -> Result<(), String> {
     {
         let state = app.state::<AppState>();
+        let mut config = state.config.lock();
         let db = state.metrics.lock();
         store::migrate(db.connection()).map_err(|e| e.to_string())?;
+        if let Err(error) = finish_server_removals(&mut config, db.connection()) {
+            eprintln!("Could not finish server infrastructure cleanup: {error}");
+        }
     }
     local::spawn(app);
     Ok(())
 }
-pub fn remove_server_data(state: &AppState, server: &str) -> Result<(), String> {
-    for engine in ["mysql", "postgres", "mongo", "rabbitmq"] {
-        match entry(server, engine)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(_) => {
-                return Err(
-                    "Could not remove infrastructure credentials from Windows Credential Manager"
-                        .into(),
-                )
-            }
+pub(crate) fn finish_server_removals(
+    config: &mut ConfigStore,
+    db: &rusqlite::Connection,
+) -> Result<(), String> {
+    let pending = config.pending_infra_removals();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+    for server in pending {
+        tx.execute(
+            "DELETE FROM infra_check_results WHERE check_id IN (SELECT id FROM infra_checks WHERE server_id=?1)",
+            [server],
+        )
+        .map_err(|e| e.to_string())?;
+        for table in [
+            "infra_checks",
+            "infra_settings",
+            "infra_domains",
+            "infra_disk",
+        ] {
+            tx.execute(&format!("DELETE FROM {table} WHERE server_id=?1"), [server])
+                .map_err(|e| e.to_string())?;
         }
     }
-    let db = state.metrics.lock();
-    let tx = db
-        .connection()
-        .unchecked_transaction()
-        .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM infra_check_results WHERE check_id IN (SELECT id FROM infra_checks WHERE server_id=?1)",[server]).map_err(|e|e.to_string())?;
-    for table in [
-        "infra_checks",
-        "infra_settings",
-        "infra_domains",
-        "infra_disk",
-    ] {
-        tx.execute(&format!("DELETE FROM {table} WHERE server_id=?1"), [server])
-            .map_err(|e| e.to_string())?;
-    }
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e| e.to_string())?;
+    config.finish_infra_removals().map_err(|e| e.to_string())
 }
 fn ensure_server(state: &AppState, server: &str) -> Result<(), String> {
-    if state
-        .config
-        .lock()
-        .list_servers()
-        .iter()
-        .any(|s| s.id == server)
-    {
-        Ok(())
-    } else {
-        Err("Server no longer exists. Select a configured server.".into())
-    }
-}
-fn entry(server: &str, engine: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new("Tracelyn", &format!("server:{server}:infra:{engine}"))
-        .map_err(|e| e.to_string())
+    state.require_server(server)
 }
 fn credentials(server: &str, engine: &str) -> Result<Credentials, String> {
-    match entry(server, engine)?.get_password() {
-        Ok(value) => serde_json::from_str(&value)
+    match read_account(&infra_account(server, engine)).map_err(|error| error.to_string())? {
+        Some(value) => serde_json::from_str(&value)
             .map_err(|_| "Stored credentials are invalid. Save them again.".into()),
-        Err(keyring::Error::NoEntry) => Ok(Credentials::default()),
-        Err(_) => Err("Windows Credential Manager could not be read".into()),
+        None => Ok(Credentials::default()),
     }
 }
 #[derive(serde::Serialize)]
@@ -334,6 +324,9 @@ pub fn get_infra_target(
     engine: String,
 ) -> Result<TargetView, String> {
     ensure_server(&state, &server_id)?;
+    if !INFRA_ENGINES.contains(&engine.as_str()) {
+        return Err("Unsupported credential target".into());
+    }
     let target = store::target(state.metrics.lock().connection(), &server_id, &engine);
     let credentials = credentials(&server_id, &engine)?;
     Ok(TargetView {
@@ -350,8 +343,7 @@ pub fn set_infra_target(
     target: Target,
     credentials: Option<Credentials>,
 ) -> Result<(), String> {
-    ensure_server(&state, &server_id)?;
-    if !["mysql", "postgres", "mongo", "rabbitmq"].contains(&engine.as_str()) {
+    if !INFRA_ENGINES.contains(&engine.as_str()) {
         return Err("Unsupported credential target".into());
     }
     if target.host.len() > 253
@@ -373,28 +365,32 @@ pub fn set_infra_target(
     {
         return Err("Use a plain hostname, valid port, container name and database name.".into());
     }
-    if let Some(credentials) = credentials {
+    let encoded = if let Some(credentials) = credentials {
         if credentials.username.len() > 256 || credentials.password.len() > 4096 {
             return Err("Credentials exceed the supported size".into());
         }
-        let secret = entry(&server_id, &engine)?;
         if credentials.username.is_empty() && credentials.password.is_empty() {
-            match secret.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => {}
-                Err(_) => return Err("Could not clear Windows Credential Manager entry".into()),
-            }
+            Some(None)
         } else {
-            secret
-                .set_password(&serde_json::to_string(&credentials).map_err(|e| e.to_string())?)
-                .map_err(|_| "Could not save to Windows Credential Manager")?;
+            Some(Some(serde_json::to_string(&credentials).map_err(|e| e.to_string())?))
+        }
+    } else {
+        None
+    };
+    {
+        let config = state.config.lock();
+        config.get_server(&server_id).map_err(|e| e.to_string())?;
+        let db = state.metrics.lock();
+        let save_target = || store::save_target(db.connection(), &server_id, &engine, &target);
+        if let Some(encoded) = &encoded {
+            with_credential_changes(
+                &[(infra_account(&server_id, &engine), encoded.as_deref())],
+                save_target,
+            )?;
+        } else {
+            save_target()?;
         }
     }
-    store::save_target(
-        state.metrics.lock().connection(),
-        &server_id,
-        &engine,
-        &target,
-    )?;
     let mut generations = infra.generations.lock();
     let value = generations.entry(server_id).or_default();
     *value = value.wrapping_add(1);
@@ -472,13 +468,14 @@ pub fn delete_uptime_check(
             rusqlite::params![check_id, server_id],
         )
         .map_err(|e| e.to_string())?;
-    if count > 0 {
-        tx.execute(
-            "DELETE FROM infra_check_results WHERE check_id=?1",
-            [check_id],
-        )
-        .map_err(|e| e.to_string())?;
+    if count == 0 {
+        return Err("Check no longer exists".into());
     }
+    tx.execute(
+        "DELETE FROM infra_check_results WHERE check_id=?1",
+        [check_id],
+    )
+    .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
 #[tauri::command]

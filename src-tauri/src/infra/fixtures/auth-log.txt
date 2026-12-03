@@ -1,0 +1,4 @@
+2026-10-26T10:00:00+00:00 fixture sshd[41]: Failed password for fixture-user from 198.51.100.4 port 51000 ssh2
+2026-10-26T10:01:00+00:00 fixture sshd[42]: Failed password for fixture-user from 198.51.100.4 port 51001 ssh2
+2026-10-26T11:00:00+00:00 fixture sshd[43]: Invalid user fixture-guest from 2001:db8::2 port 51002
+2026-10-26T11:01:00+00:00 fixture sshd[44]: Accepted publickey for fixture-user from 198.51.100.5 port 51003 ssh2

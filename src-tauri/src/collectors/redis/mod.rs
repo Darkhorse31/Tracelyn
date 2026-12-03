@@ -114,10 +114,11 @@ impl<R: RemoteCommandRunner> RedisCollector<R> {
         }
     }
 
-    fn redis_username(&self) -> Option<String> {
+    fn redis_username(&self) -> Result<Option<String>, CollectError> {
         match get_secret(&self.server_id, SecretKind::RedisUsername) {
-            Ok(value) if !value.is_empty() => Some(value),
-            _ => None,
+            Ok(value) => Ok(Some(value).filter(|value| !value.is_empty())),
+            Err(SecretError::NotFound(_)) => Ok(None),
+            Err(err) => Err(CollectError::Secret(err)),
         }
     }
 
@@ -127,7 +128,7 @@ impl<R: RemoteCommandRunner> RedisCollector<R> {
         args.port = self.port;
         args.socket = self.socket.clone();
         args.docker_container = self.docker_container.clone();
-        args.username = self.redis_username();
+        args.username = self.redis_username()?;
         let command = build_redis_cli_invocation(&self.redis_cli_path, &args, password.as_deref());
         let raw = self
             .runner
@@ -175,7 +176,7 @@ impl<R: RemoteCommandRunner> RedisCollector<R> {
             .unwrap_or(Duration::from_secs(5));
         self.last_polled = Some(now);
         let password = self.redis_password()?;
-        let username = self.redis_username();
+        let username = self.redis_username()?;
         let fetched = fetch(session, &self.dial(), username, password).await?;
         let info = parse_info_all(&fetched.info).map_err(CollectError::Parse)?;
         let keyspace = parse_info_keyspace(&fetched.keyspace).map_err(CollectError::Parse)?;

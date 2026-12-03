@@ -105,7 +105,13 @@ try {
     await page.goto(`${base}/infra/databases`);
     await page.evaluate(() => { window.__infraMode = 'empty'; });
     await page.getByRole('button', { name: 'Refresh collectors' }).click();
-    await page.getByText('Not installed', { exact: true }).first().waitFor();
+    await page.getByText(/^Not detected on this server:/).waitFor();
+    const missingBadge = page.getByText('Not installed', { exact: true }).first();
+    await missingBadge.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Show anyway', exact: true }).click();
+    await missingBadge.waitFor();
+    await page.getByRole('button', { name: 'Hide', exact: true }).click();
+    await missingBadge.waitFor({ state: 'hidden' });
     await page.evaluate(() => { window.__infraMode = 'error'; });
     await page.getByRole('button', { name: 'Refresh collectors' }).click();
     await page.getByText('Could not load infrastructure', { exact: true }).waitFor();

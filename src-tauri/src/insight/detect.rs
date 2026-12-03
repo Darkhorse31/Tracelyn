@@ -1,15 +1,7 @@
 use crate::insight::model::{OtelSuggestion, SlowEngineStatus};
 
 pub fn validate_log_path(path: &str) -> Result<(), String> {
-    if path.is_empty() || path.len() > 512 {
-        return Err("Path is empty or too long".into());
-    }
-    if !path.starts_with('/') {
-        return Err("Path must be absolute".into());
-    }
-    if path.split('/').any(|part| part == "..") {
-        return Err("Path must not contain ..".into());
-    }
+    crate::ssh::validate_remote_path(path)?;
     if path
         .chars()
         .any(|c| matches!(c, '\0' | '\n' | '\r' | '\'' | '"' | ';' | '`' | '$'))

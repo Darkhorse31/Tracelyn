@@ -1,8 +1,6 @@
 //! Only read-only commands. Dynamic values are single-quoted, never interpreted as shell code.
 use super::model::{Credentials, Target};
-pub fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
+pub(crate) use crate::ssh::quote_arg as quote;
 
 pub fn database(engine: &str, target: &Target, credentials: &Credentials) -> String {
     database_command(engine, target, credentials, false)
@@ -128,11 +126,11 @@ fn database_command(
         .collect::<String>();
     if !target.container.is_empty() {
         return format!(
-            "docker exec{docker_env} {} {cli}{args}",
+            "docker exec{docker_env} -- {} {cli}{args}",
             quote(&target.container)
         );
     }
-    format!("if command -v {cli} >/dev/null 2>&1; then env {env} {cli}{args}; elif command -v docker >/dev/null 2>&1; then c=$(docker ps --format '{{{{.Names}}}} {{{{.Image}}}}' | awk 'tolower($2) ~ /{image}/ {{print $1; exit}}'); if [ -n \"$c\" ]; then docker exec{docker_env} \"$c\" {cli}{args}; else echo 'Client and matching database container not installed' >&2; exit 127; fi; else echo 'Database CLI not installed' >&2; exit 127; fi")
+    format!("if command -v {cli} >/dev/null 2>&1; then env {env} {cli}{args}; elif command -v docker >/dev/null 2>&1; then c=$(docker ps --format '{{{{.Names}}}} {{{{.Image}}}}' | awk 'tolower($2) ~ /{image}/ {{print $1; exit}}'); if [ -n \"$c\" ]; then docker exec{docker_env} -- \"$c\" {cli}{args}; else echo 'Client and matching database container not installed' >&2; exit 127; fi; else echo 'Database CLI not installed' >&2; exit 127; fi")
 }
 
 pub fn rabbitmq(credentials: &Credentials, target: &Target) -> String {

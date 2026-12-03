@@ -1,0 +1,12 @@
+{
+  "build": {
+    "beforeBundleCommand": "node scripts/windows-notices.mjs --check"
+  },
+  "bundle": {
+    "resources": {
+      "../LICENSE": "LICENSE.txt",
+      "windows-notices/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+      "windows-notices/RUST-LIBRARY-COPYRIGHT.html": "RUST-LIBRARY-COPYRIGHT.html"
+    }
+  }
+}

@@ -71,6 +71,38 @@ mod tests {
         assert_eq!(d.kind, super::super::config::WebServerKind::Nginx);
     }
 
+    #[tokio::test]
+    async fn nginx_detection_reads_configuration_without_running_a_config_test() {
+        use super::super::{detect_and_parse_config, RemoteExec, NGINX_CONFIG_PROBE};
+        use std::{future::Future, io, pin::Pin};
+
+        struct Fixture;
+        impl RemoteExec for Fixture {
+            type Error = io::Error;
+
+            fn run_command<'a>(
+                &'a self,
+                command: &'a str,
+            ) -> Pin<Box<dyn Future<Output = Result<String, Self::Error>> + Send + 'a>> {
+                Box::pin(async move {
+                    match command {
+                        "ps aux" => Ok("root  1  nginx: master process /usr/sbin/nginx\n".into()),
+                        "nginx -v 2>&1" => Ok("nginx version: nginx/1.24.0".into()),
+                        "apache2 -v 2>&1 || httpd -v 2>&1" => Ok(String::new()),
+                        NGINX_CONFIG_PROBE => Ok(include_str!("../../tests/fixtures/nginx.conf").into()),
+                        _ => panic!("unexpected diagnostic command"),
+                    }
+                })
+            }
+        }
+
+        let detected = detect_and_parse_config(&Fixture).await.unwrap().unwrap();
+        let Some(ParsedWebConfig::Nginx(config)) = detected.config else {
+            panic!("expected nginx configuration");
+        };
+        assert!(!config.access_log_paths.is_empty());
+    }
+
     #[test]
     fn detect_apache_from_ps() {
         let probe = WebServerProbe {

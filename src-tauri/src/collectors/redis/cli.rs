@@ -1,3 +1,5 @@
+use crate::ssh::quote_arg;
+
 /// Builds `redis-cli` command strings for execution on the remote host via SSH.
 #[derive(Debug, Clone)]
 pub struct RedisCliArgs {
@@ -35,40 +37,36 @@ pub fn build_redis_cli_invocation(
     }
     if let Some(sock) = &args.socket {
         cli.push_str(" -s ");
-        cli.push_str(&shell_single_quote(sock));
+        cli.push_str(&quote_arg(sock));
     } else {
         let host = args.host.as_deref().unwrap_or("127.0.0.1");
         cli.push_str(" -h ");
-        cli.push_str(&shell_single_quote(host));
+        cli.push_str(&quote_arg(host));
         if let Some(port) = args.port {
             cli.push_str(&format!(" -p {port}"));
         }
     }
     if let Some(user) = &args.username {
         cli.push_str(" --user ");
-        cli.push_str(&shell_single_quote(user));
+        cli.push_str(&quote_arg(user));
     }
     cli.push(' ');
     cli.push_str(&args.subcommand);
 
     let cmd = if let Some(container) = &args.docker_container {
-        let mut exec = format!("docker exec {}", shell_single_quote(container));
+        let mut exec = "docker exec".to_string();
         if let Some(pw) = password {
             exec.push_str(" -e REDISCLI_AUTH=");
-            exec.push_str(&shell_single_quote(pw));
+            exec.push_str(&quote_arg(pw));
         }
-        format!("{exec} {cli}")
+        format!("{exec} -- {} {cli}", quote_arg(container))
     } else if let Some(pw) = password {
-        format!("REDISCLI_AUTH={} {cli}", shell_single_quote(pw))
+        format!("REDISCLI_AUTH={} {cli}", quote_arg(pw))
     } else {
         cli
     };
 
     format!("timeout 5 {cmd} </dev/null")
-}
-
-fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
 #[cfg(test)]
@@ -107,8 +105,7 @@ mod tests {
         args.docker_container = Some("redis".into());
         args.socket = Some("/data/redis.sock".into());
         let cmd = build_redis_cli_invocation("redis-cli", &args, Some("pw"));
-        assert!(cmd.contains("docker exec 'redis'"));
-        assert!(cmd.contains("-e REDISCLI_AUTH='pw'"));
+        assert!(cmd.contains("docker exec -e REDISCLI_AUTH='pw' -- 'redis' redis-cli"));
         assert!(cmd.contains("-s '/data/redis.sock'"));
         assert!(cmd.contains("timeout 5 "));
     }

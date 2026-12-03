@@ -68,16 +68,14 @@ pub fn safe_user(user: &str) -> String {
 }
 
 pub fn safe_remote_path(path: &str) -> bool {
-    path.starts_with('/')
-        && path.len() < 300
-        && !path.chars().any(|c| c.is_control() || c == '\'')
+    path.len() < 300 && crate::ssh::validate_remote_path(path).is_ok()
 }
 
 pub fn probe_script(paths: &[AskedPath]) -> String {
     let mut script = String::from(BASE_PROBE);
     for path in paths.iter().filter(|p| safe_remote_path(&p.path)).take(40) {
         let id = path.id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
-        let quoted = format!("'{}'", path.path);
+        let quoted = crate::ssh::quote_arg(&path.path);
         script.push_str(&format!(
             "if [ -e {quoted} ]; then if [ -r {quoted} ]; then printf '__PATH__\\t{id}\\tok\\n'; else printf '__PATH__\\t{id}\\tfail\\n'; fi; else printf '__PATH__\\t{id}\\tmissing\\n'; fi\n"
         ));
@@ -319,15 +317,16 @@ fn web_log_check(
     let root = probe.map(|p| p.uid == 0).unwrap_or(false);
     let in_adm = probe.map(|p| in_group(&p.groups, "adm") || p.uid == 0).unwrap_or(false);
     let command = if !root && !in_adm {
-        usermod(user, "adm")
+        Some(usermod(user, "adm"))
     } else {
         let list = failed
             .iter()
             .take(3)
-            .map(|(_, p)| p.as_str())
+            .filter(|(_, path)| safe_remote_path(path))
+            .map(|(_, path)| crate::ssh::quote_arg(path))
             .collect::<Vec<_>>()
             .join(" ");
-        format!("sudo chmod a+r {list}")
+        (!list.is_empty()).then(|| format!("sudo chmod a+r -- {list}"))
     };
     row(
         id,
@@ -336,7 +335,7 @@ fn web_log_check(
         &format!(
             "Tracelyn cannot read one or more logs in {where_}. On Debian and Ubuntu the adm group is the usual fix. Disconnect and connect again after changing groups."
         ),
-        Some(command),
+        command,
         details,
     )
 }
@@ -428,13 +427,15 @@ fn pm2_check(user: &str, probe: Option<&ProbeReport>) -> SetupCheck {
             details,
         );
     }
-    let target = bad[0].clone();
+    let command = bad.iter().find(|path| safe_remote_path(path)).map(|path| {
+        format!("sudo chmod -R a+rX -- {}", crate::ssh::quote_arg(path))
+    });
     row(
         "pm2",
         "PM2 home and logs",
         "fail",
         &format!("PM2 data for another user is not readable by {user}. Grant read access, then re-check. Tracelyn does not change the files itself."),
-        Some(format!("sudo chmod -R a+rX {target}")),
+        command,
         details,
     )
 }
@@ -731,7 +732,7 @@ fn failed_path_command(paths: &[&AskedPath], probe: &ProbeReport, user: &str) ->
         return Some(usermod(user, "adm"));
     }
     if safe_remote_path(&path.path) {
-        return Some(format!("sudo chmod a+r {}", path.path));
+        return Some(format!("sudo chmod a+r -- {}", crate::ssh::quote_arg(&path.path)));
     }
     None
 }

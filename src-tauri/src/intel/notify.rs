@@ -3,32 +3,30 @@
 
 use super::logic::clip_chars;
 use super::types::{Channel, ChannelConfig};
+use crate::secrets::credential_entry;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use keyring::Entry;
 use serde_json::json;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const SERVICE: &str = "Tracelyn";
-
 fn account(channel_id: &str) -> String {
     format!("intel-channel:{channel_id}")
 }
 
 pub fn set_channel_secret(channel_id: &str, value: &str) -> Result<(), String> {
-    let entry = Entry::new(SERVICE, &account(channel_id)).map_err(|e| e.to_string())?;
+    let entry = credential_entry(&account(channel_id)).map_err(|e| e.to_string())?;
     entry.set_password(value).map_err(|e| e.to_string())
 }
 
 pub fn get_channel_secret(channel_id: &str) -> Option<String> {
-    let entry = Entry::new(SERVICE, &account(channel_id)).ok()?;
+    let entry = credential_entry(&account(channel_id)).ok()?;
     entry.get_password().ok()
 }
 
 pub fn delete_channel_secret(channel_id: &str) {
-    if let Ok(entry) = Entry::new(SERVICE, &account(channel_id)) {
+    if let Ok(entry) = credential_entry(&account(channel_id)) {
         let _ = entry.delete_credential();
     }
 }

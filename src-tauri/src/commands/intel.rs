@@ -84,9 +84,13 @@ pub fn intel_list_rules(state: State<AppState>) -> Result<Vec<IntelRule>, String
 
 #[tauri::command]
 pub fn intel_upsert_rule(state: State<AppState>, rule: IntelRule) -> Result<IntelRule, String> {
-    db_migrate(&state)?;
     let mut rule = rule;
     validate_rule(&rule)?;
+    let config = state.config.lock();
+    if let Some(server_id) = &rule.server_id {
+        config.get_server(server_id).map_err(err)?;
+    }
+    db_migrate(&state)?;
     if rule.id.trim().is_empty() {
         rule.id = store::new_id();
     }
@@ -110,6 +114,7 @@ pub fn intel_delete_rule(state: State<AppState>, id: String) -> Result<(), Strin
 
 #[tauri::command]
 pub fn intel_evaluate(app: AppHandle, state: State<AppState>, server_id: String) -> Result<EvalOut, String> {
+    state.require_server(&server_id)?;
     db_migrate(&state)?;
     let probes = stale_probes(&state, &server_id)?;
     let out = intel::run_for_server(&state, &server_id, &probes)?;
@@ -315,6 +320,7 @@ pub fn intel_anomaly_series(
     range_start_ms: i64,
     range_end_ms: i64,
 ) -> Result<Vec<BandPoint>, String> {
+    state.require_server(&server_id)?;
     db_migrate(&state)?;
     if metric_key.len() > 120 || metric_key.chars().any(|c| c.is_control()) {
         return Err("metric key is not valid".into());
@@ -332,6 +338,7 @@ pub fn intel_list_anomalies(
     range_start_ms: i64,
     range_end_ms: i64,
 ) -> Result<Vec<crate::intel::types::AnomalyEvent>, String> {
+    state.require_server(&server_id)?;
     db_migrate(&state)?;
     let db = state.metrics.lock();
     store::list_anomalies(db.connection(), &server_id, range_start_ms, range_end_ms).map_err(err)
@@ -368,11 +375,14 @@ pub fn intel_export_report(state: State<AppState>, query: ReportQuery) -> Result
 }
 
 fn incident_doc(state: &AppState, id: &str) -> Result<ReportDoc, String> {
-    let db = state.metrics.lock();
-    let incident = store::get_incident(db.connection(), id)
-        .map_err(err)?
-        .ok_or_else(|| "incident not found".to_string())?;
-    let timeline = store::list_timeline(db.connection(), id).map_err(err)?;
+    let (incident, timeline) = {
+        let db = state.metrics.lock();
+        let incident = store::get_incident(db.connection(), id)
+            .map_err(err)?
+            .ok_or_else(|| "incident not found".to_string())?;
+        let timeline = store::list_timeline(db.connection(), id).map_err(err)?;
+        (incident, timeline)
+    };
     let server_name = state
         .config
         .lock()
@@ -408,7 +418,7 @@ fn dashboard_doc(
         .lock()
         .get_server(server_id)
         .map(|server| server.name.clone())
-        .unwrap_or_else(|_| server_id.to_string());
+        .map_err(err)?;
     let db = state.metrics.lock();
     let series = store::metric_series(db.connection(), server_id, metric_key, start_ms, end_ms).map_err(err)?;
     let bands = replay_bands(&series);
@@ -532,19 +542,21 @@ pub fn intel_import_config(state: State<AppState>, raw: String) -> Result<Import
     db_migrate(&state)?;
     {
         let mut config = state.config.lock();
+        let mut staged = config.clone();
         for server in &bundle.servers {
             if server.name.trim().is_empty() || server.host.trim().is_empty() {
                 return Err("a server in the file is missing a name or host".into());
             }
-            config.upsert_server(server.clone());
+            staged.upsert_server(server.clone()).map_err(err)?;
         }
         for (server_id, rules) in &bundle.route_rules {
-            config.set_route_rules(server_id, rules.clone()).map_err(err)?;
+            staged.set_route_rules(server_id, rules.clone()).map_err(err)?;
         }
         for (server_id, target) in &bundle.redis_targets {
-            config.set_redis_target(server_id, target.clone()).map_err(err)?;
+            staged.set_redis_target(server_id, target.clone()).map_err(err)?;
         }
-        config.save().map_err(err)?;
+        staged.save().map_err(err)?;
+        *config = staged;
     }
     let db = state.metrics.lock();
     for rule in &bundle.alert_rules {

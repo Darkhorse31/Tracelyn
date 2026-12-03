@@ -37,8 +37,14 @@ export function SettingsPage() {
       return;
     }
     try {
-      await removeServer(server.id);
-      toast.success("Server removed");
+      const result = await removeServer(server.id);
+      if (result?.cleanupPending) {
+        toast.warning("Server removed", {
+          description: "Tracelyn will retry infrastructure history cleanup on restart.",
+        });
+      } else {
+        toast.success("Server removed");
+      }
     } catch (err) {
       toast.error("Could not remove server", { description: String(err) });
     }

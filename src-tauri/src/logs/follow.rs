@@ -1,7 +1,7 @@
 use crate::apps::types::{LogSourceKind, LogSourceRef, TracelynApp};
 use crate::events::SourceStatus;
 use crate::logs::LogRingBuffer;
-use crate::ssh::{start_command_follow, SshSession};
+use crate::ssh::{quote_arg, start_command_follow, validate_remote_path, SshSession};
 use std::collections::HashMap;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::Receiver;
@@ -59,7 +59,17 @@ impl TailHub {
             if self.slots.iter().any(|s| s.key == key) {
                 continue;
             }
-            let cmd = follow_command(&source);
+            let cmd = match follow_command(&source) {
+                Ok(command) => command,
+                Err(reason) => {
+                    self.statuses.insert(source.id, SourceStatus {
+                        ok: false,
+                        reason: Some(reason),
+                        fix_hint: None,
+                    });
+                    continue;
+                }
+            };
             match start_command_follow(session, &cmd).await {
                 Ok(rx) => {
                     self.statuses.insert(
@@ -199,37 +209,78 @@ fn source_rank(kind: LogSourceKind) -> u8 {
     }
 }
 
-fn follow_command(source: &LogSourceRef) -> String {
+pub(crate) fn validate_source(source: &LogSourceRef) -> Result<(), String> {
     match source.kind {
         LogSourceKind::Journald => {
-            let unit = source.path.clone().unwrap_or_default().replace('\'', "");
-            format!(
-                "sudo -n journalctl -u '{unit}' -n 500 -f -o cat --no-pager 2>&1 || journalctl -u '{unit}' -n 500 -f -o cat --no-pager 2>&1"
-            )
+            let unit = source.path.as_deref().unwrap_or_default();
+            if unit.is_empty() || unit.len() > 256 || unit.chars().any(char::is_control) {
+                return Err("Invalid journal unit.".into());
+            }
+            Ok(())
         }
         LogSourceKind::Docker => {
-            let id = shell_quote(source.container_id.as_deref().unwrap_or(""));
-            format!("docker logs -f --tail 500 --since 15m {id} 2>&1")
+            let id = source.container_id.as_deref().unwrap_or_default();
+            crate::ssh::validate_container_id(id)
         }
-        _ => {
-            let path = source.path.clone().unwrap_or_default();
-            if path.is_empty() {
-                "echo 'No such file: log path is empty'".into()
-            } else if path.contains('*') || path.contains('?') {
-                let g = shell_quote(&path);
-                format!(
-                    "bash -lc 'shopt -s nullglob; files=({g}); if [ ${{#files[@]}} -eq 0 ]; then echo \"No such file: {g}\"; exit 1; fi; exec tail -n 500 -F -- \"${{files[@]}}\"'"
-                )
-            } else {
-                let escaped = path.replace('\'', "'\\''");
-                format!("tail -n 500 -F -- '{escaped}' 2>&1")
-            }
-        }
+        _ => validate_remote_path(source.path.as_deref().unwrap_or_default()),
     }
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
+fn follow_command(source: &LogSourceRef) -> Result<String, String> {
+    validate_source(source)?;
+    let command = match source.kind {
+        LogSourceKind::Journald => {
+            let unit = quote_arg(source.path.as_deref().unwrap_or_default());
+            format!("journalctl --unit={unit} -n 500 -f -o cat --no-pager 2>&1")
+        }
+        LogSourceKind::Docker => {
+            let id = quote_arg(source.container_id.as_deref().unwrap_or_default());
+            format!("docker logs -f --tail 500 --since 15m -- {id} 2>&1")
+        }
+        _ => {
+            let path = source.path.as_deref().unwrap_or_default();
+            if path.contains('*') || path.contains('?') {
+                // Expand an already-parsed argument once, with word splitting disabled.
+                let glob = r#"shopt -s nullglob
+IFS=
+files=( $1 )
+if [ "${#files[@]}" -eq 0 ]; then printf 'No such file: %s\n' "$1"; exit 1; fi
+exec tail -n 500 -F -- "${files[@]}""#;
+                format!("bash -c {} tracelyn {} 2>&1", quote_arg(glob), quote_arg(path))
+            } else {
+                format!("tail -n 500 -F -- {} 2>&1", quote_arg(path))
+            }
+        }
+    };
+    Ok(command)
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn log_targets_are_typed_and_passed_as_data() {
+        let mut source = LogSourceRef {
+            id: "fixture".into(), kind: LogSourceKind::Custom,
+            path: Some("/var/log/Pat's logs/*.log".into()), container_id: None,
+            vhost: None, readable: true, issue: None, fix_hint: None,
+        };
+        let tail = follow_command(&source).unwrap();
+        assert!(tail.ends_with(" tracelyn '/var/log/Pat'\\''s logs/*.log' 2>&1"));
+        source.path = Some("relative.log".into());
+        assert!(follow_command(&source).is_err());
+        source.kind = LogSourceKind::Journald;
+        source.path = Some("fixture.service".into());
+        let journal = follow_command(&source).unwrap();
+        assert!(journal.starts_with("journalctl --unit='fixture.service'"));
+        assert!(!journal.contains("sudo"));
+        source.kind = LogSourceKind::Docker;
+        source.container_id = Some("fixture-container".into());
+        assert!(follow_command(&source).unwrap().contains("-- 'fixture-container'"));
+        source.container_id = Some("fixture container".into());
+        assert!(follow_command(&source).is_err());
+    }
 }
 
 pub fn status_from_message(msg: &str) -> SourceStatus {

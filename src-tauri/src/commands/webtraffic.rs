@@ -3,8 +3,10 @@ use crate::webserver::{validate_rules, RouteRule};
 use tauri::State;
 
 #[tauri::command]
-pub fn get_route_rules(state: State<AppState>, server_id: String) -> Vec<RouteRule> {
-    state.config.lock().route_rules(&server_id)
+pub fn get_route_rules(state: State<AppState>, server_id: String) -> Result<Vec<RouteRule>, String> {
+    let config = state.config.lock();
+    config.get_server(&server_id).map_err(|error| error.to_string())?;
+    Ok(config.route_rules(&server_id))
 }
 
 /// Persists rules; a connected server's pipeline picks them up within one second.
@@ -27,14 +29,16 @@ pub fn set_route_rules(
 pub fn get_web_traffic_snapshot(
     state: State<AppState>,
     server_id: String,
-) -> Option<crate::events::payloads::WebTrafficEvent> {
-    state.event_hub.last_web_snapshot(&server_id)
+) -> Result<Option<crate::events::payloads::WebTrafficEvent>, String> {
+    state.require_server(&server_id)?;
+    Ok(state.event_hub.last_web_snapshot(&server_id))
 }
 
 #[tauri::command]
 pub fn get_apm_snapshot(
     state: State<AppState>,
     server_id: String,
-) -> Option<crate::events::payloads::ApmMetricsEvent> {
-    state.event_hub.last_apm_snapshot(&server_id)
+) -> Result<Option<crate::events::payloads::ApmMetricsEvent>, String> {
+    state.require_server(&server_id)?;
+    Ok(state.event_hub.last_apm_snapshot(&server_id))
 }

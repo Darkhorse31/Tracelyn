@@ -18,16 +18,36 @@ fn map_err(err: impl ToString) -> String {
     err.to_string()
 }
 
+fn validate_target(target: &RedisTargetConfig) -> Result<(), String> {
+    if target.port == Some(0) {
+        return Err("Redis port must be greater than zero.".into());
+    }
+    if let Some(path) = target.socket.as_deref().filter(|path| !path.is_empty()) {
+        crate::ssh::validate_remote_path(path)?;
+    }
+    if let Some(container) = target.docker_container.as_deref().filter(|container| !container.is_empty()) {
+        crate::ssh::validate_container_id(container)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub fn set_redis_password(server_id: String, password: String) -> Result<(), String> {
+pub fn set_redis_password(
+    state: State<AppState>,
+    server_id: String,
+    password: String,
+) -> Result<(), String> {
     if password.is_empty() {
         return Err("password cannot be empty".into());
     }
+    let config = state.config.lock();
+    config.get_server(&server_id).map_err(map_err)?;
     set_secret(&server_id, SecretKind::RedisPassword, &password).map_err(map_err)
 }
 
 #[tauri::command]
-pub fn redis_auth_status(server_id: String) -> Result<RedisAuthStatus, String> {
+pub fn redis_auth_status(state: State<AppState>, server_id: String) -> Result<RedisAuthStatus, String> {
+    state.require_server(&server_id)?;
     let configured = match get_secret(&server_id, SecretKind::RedisPassword) {
         Ok(_) => true,
         Err(SecretError::NotFound(_)) => false,
@@ -37,10 +57,16 @@ pub fn redis_auth_status(server_id: String) -> Result<RedisAuthStatus, String> {
 }
 
 #[tauri::command]
-pub fn set_redis_username(server_id: String, username: String) -> Result<(), String> {
+pub fn set_redis_username(
+    state: State<AppState>,
+    server_id: String,
+    username: String,
+) -> Result<(), String> {
     if username.is_empty() {
         return Ok(());
     }
+    let config = state.config.lock();
+    config.get_server(&server_id).map_err(map_err)?;
     set_secret(&server_id, SecretKind::RedisUsername, &username).map_err(map_err)
 }
 
@@ -50,6 +76,7 @@ pub fn set_redis_target(
     server_id: String,
     target: RedisTargetConfig,
 ) -> Result<(), String> {
+    validate_target(&target)?;
     let mut config = state.config.lock();
     config
         .set_redis_target(&server_id, target)
@@ -58,8 +85,10 @@ pub fn set_redis_target(
 }
 
 #[tauri::command]
-pub fn get_redis_target(state: State<AppState>, server_id: String) -> RedisTargetConfig {
-    state.config.lock().redis_target(&server_id)
+pub fn get_redis_target(state: State<AppState>, server_id: String) -> Result<RedisTargetConfig, String> {
+    let config = state.config.lock();
+    config.get_server(&server_id).map_err(map_err)?;
+    Ok(config.redis_target(&server_id))
 }
 
 #[tauri::command]
@@ -76,6 +105,7 @@ pub async fn test_redis_connection(
         .map_err(map_err)?
         .clone();
     let saved = target.unwrap_or_else(|| state.config.lock().redis_target(&server_id));
+    validate_target(&saved)?;
     let host_keys = state.host_keys.clone();
     let session = connect_persistent(&server, host_keys)
         .await
@@ -101,7 +131,11 @@ pub async fn test_redis_connection(
         Err(SecretError::NotFound(_)) => None,
         Err(err) => return Err(map_err(err)),
     };
-    let username = get_secret(&server_id, SecretKind::RedisUsername).ok();
+    let username = match get_secret(&server_id, SecretKind::RedisUsername) {
+        Ok(value) => Some(value),
+        Err(SecretError::NotFound(_)) => None,
+        Err(err) => return Err(map_err(err)),
+    };
     let result = ping(
         &session,
         &dial,
@@ -118,6 +152,7 @@ pub async fn test_redis_connection(
 pub fn get_redis_snapshot(
     state: State<AppState>,
     server_id: String,
-) -> Option<serde_json::Value> {
-    state.event_hub.last_redis_snapshot(&server_id)
+) -> Result<Option<serde_json::Value>, String> {
+    state.require_server(&server_id)?;
+    Ok(state.event_hub.last_redis_snapshot(&server_id))
 }

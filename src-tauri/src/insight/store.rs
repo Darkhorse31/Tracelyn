@@ -575,12 +575,12 @@ pub fn list_errors(conn: &Connection, server_id: &str, app_id: Option<&str>, now
     rows.collect()
 }
 
-pub fn set_error_state(conn: &Connection, server_id: &str, fingerprint: &str, state: &str) -> Result<(), rusqlite::Error> {
-    conn.execute(
+pub fn set_error_state(conn: &Connection, server_id: &str, fingerprint: &str, state: &str) -> Result<bool, rusqlite::Error> {
+    let updated = conn.execute(
         "UPDATE error_issues SET state = ?3 WHERE server_id = ?1 AND fingerprint = ?2",
         params![server_id, fingerprint, state],
     )?;
-    Ok(())
+    Ok(updated != 0)
 }
 
 pub fn list_slow(conn: &Connection, server_id: &str, engine: Option<&str>) -> Result<Vec<SlowQueryRow>, rusqlite::Error> {
