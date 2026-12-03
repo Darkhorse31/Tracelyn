@@ -69,3 +69,13 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
         run: ./scripts/audit-rust.ps1
+
+      - name: Build Windows debug installers
+        if: github.event_name == 'push'
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
+        run: npm.cmd run tauri -- build --debug --ci --no-sign -- --locked
+
+      - name: Smoke-test installed Windows packages
+        if: github.event_name == 'push'
+        run: ./scripts/smoke-windows-installers.ps1

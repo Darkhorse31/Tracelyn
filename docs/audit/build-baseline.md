@@ -137,6 +137,12 @@ The optimized packages were built locally with `npm.cmd run tauri -- build --ci 
 | `msi/Tracelyn_0.1.0_x64_en-US.msi` | 7,172,096 | `2b91b73dd33bd24e7228463c945ae314e41e5cc55b617e50d61acba834ec468c` |
 | `nsis/Tracelyn_0.1.0_x64-setup.exe` | 5,251,359 | `b33f0dbfc0ce268cf280264576574b2cb905cbc7951573addd7a55c87be86f16` |
 
+## TR-0204 Windows installer smoke
+
+The registry and Containers checkpoint rebuilt both unsigned x64 debug packages. Extracted applications reference the current JavaScript and CSS bundles and report `0.1.0`. All three notice files matched by SHA-256 in both packages. Local extraction evidence is in `node_modules/.tracelyn-audit/results/tr0204-debug-bundled-notices.json`.
+
+The Windows workflow builds debug installers on repository pushes and runs an install, launch and uninstall smoke on a disposable GitHub-hosted Windows runner. The smoke verifies the installed executable's version, hashes the installed notices, waits for the application's bundled WebView and checks that uninstall removed the application and notices. The hosted installer result is pending. [Installer smoke](../../scripts/smoke-windows-installers.ps1) · [Windows workflow](../../.github/workflows/windows-ci.yml)
+
 ## Regenerate Windows distribution notices
 
 The Windows bundle installs `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt`, and `RUST-LIBRARY-COPYRIGHT.html` beside the application. The bundle checks the notice digests, both dependency lockfiles, the Cargo license configuration, and the package imports in the main stylesheet. Refresh the notices when dependency locks, bundled npm imports, installer tools, or the release Rust toolchain change. [Tauri Windows resources](../../src-tauri/tauri.windows.conf.json) · [Notice generator](../../scripts/windows-notices.mjs)
