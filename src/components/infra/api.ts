@@ -11,7 +11,8 @@ export type Phase =
   | "timed_out"
   | "error"
   | "installed_stopped"
-  | "not_configured";
+  | "not_configured"
+  | "disabled";
 export interface Resource {
   id: string;
   name: string;

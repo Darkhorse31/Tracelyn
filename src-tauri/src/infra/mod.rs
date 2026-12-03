@@ -40,11 +40,19 @@ impl Default for InfraState {
     }
 }
 impl InfraState {
+    #[cfg(test)]
+    pub(crate) fn with_kubernetes_enabled(kubernetes_enabled: bool) -> Self {
+        Self {
+            policy: registry::Policy { kubernetes_enabled },
+            ..Self::default()
+        }
+    }
+
     fn disabled_snapshot(&self, collector: &str) -> Option<Snapshot> {
         self.policy.is_disabled(collector).then(|| {
             Snapshot::problem(
                 collector,
-                Phase::NotConfigured,
+                Phase::Disabled,
                 "Kubernetes collection is disabled.",
                 "Docker collection remains available on the Containers page.",
             )
@@ -158,7 +166,7 @@ impl InfraState {
     }
     pub fn collector_phase(&self, server: &str, collector: &str) -> Option<String> {
         if self.policy.is_disabled(collector) {
-            return Some("not_configured".into());
+            return Some("disabled".into());
         }
         let snapshots = self.snapshots.lock();
         let phase = snapshots.get(server)?.get(collector)?.phase;
@@ -174,6 +182,7 @@ impl InfraState {
                 Phase::Error => "error",
                 Phase::InstalledStopped => "installed_stopped",
                 Phase::NotConfigured => "not_configured",
+                Phase::Disabled => "disabled",
             }
             .into(),
         )

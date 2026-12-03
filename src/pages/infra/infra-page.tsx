@@ -342,7 +342,9 @@ export function InfraPage({ section }: { section: Section }) {
   const relevant = panels
     .map((p) => snapshots.get(p.id))
     .filter((s): s is Snapshot => !!s);
-  const detected = relevant.filter((s) => s.phase !== "not_installed");
+  const detected = relevant.filter(
+    (s) => s.phase !== "not_installed" && s.phase !== "disabled",
+  );
   const resources = detected.reduce((n, s) => n + s.rows.length, 0);
   const attention = detected.reduce(
     (n, s) =>

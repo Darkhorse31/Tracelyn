@@ -28,17 +28,9 @@ fn kubernetes_policy_gates_worker_interval_and_presence_together() {
 
 #[test]
 fn disabled_kubernetes_status_overrides_a_cached_sample() {
-    use super::{
-        registry::{Policy, KUBERNETES},
-        InfraState,
-    };
+    use super::{registry::KUBERNETES, InfraState};
 
-    let infra = InfraState {
-        policy: Policy {
-            kubernetes_enabled: false,
-        },
-        ..InfraState::default()
-    };
+    let infra = InfraState::with_kubernetes_enabled(false);
     let server = "fixture";
     infra.put(
         server,
@@ -47,11 +39,11 @@ fn disabled_kubernetes_status_overrides_a_cached_sample() {
     infra.put(server, Snapshot::ok("docker_infra", vec![]));
 
     let disabled = infra.disabled_snapshot(KUBERNETES).unwrap();
-    assert_eq!(disabled.phase, Phase::NotConfigured);
+    assert_eq!(disabled.phase, Phase::Disabled);
     assert!(disabled.rows.is_empty());
     assert_eq!(
         infra.collector_phase(server, KUBERNETES).as_deref(),
-        Some("not_configured")
+        Some("disabled")
     );
     assert_eq!(
         infra.collector_phase(server, "docker_infra").as_deref(),

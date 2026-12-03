@@ -41,17 +41,17 @@ pub fn run() {
     let event_hub = Arc::new(EventHub::new());
     let connections = ConnectionManager::new(host_keys.clone(), event_hub.clone());
     let app_state = AppState::new(config, host_keys, event_hub, connections);
-    app_builder(app_state)
+    app_builder(app_state, infra::InfraState::default())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
 
-fn app_builder(app_state: AppState) -> tauri::Builder<tauri::Wry> {
+fn app_builder(app_state: AppState, infra_state: infra::InfraState) -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
-        .manage(infra::InfraState::default())
+        .manage(infra_state)
         .setup(|app| {
             let handle = app.handle().clone();
             let hub = app.state::<AppState>().event_hub.clone();

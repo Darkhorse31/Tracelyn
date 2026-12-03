@@ -111,6 +111,10 @@ On 2026-12-03 the owner asked to continue after enabling private reporting. The 
 
 The locked Windows suite passed 176 regular Rust tests. The bundled WebView2 smoke verified snapshot filtering and ordering for Docker, Kubernetes and an unknown collector ID, plus refresh on a disconnected synthetic profile. The default scheduler and presence inputs match the baseline. A restricted-host run with command counts remains the acceptance gate for the activated default-off pilot. [WebView smoke](../webview-smoke.cjs)
 
+The next slice gives disabled collectors a dedicated `disabled` snapshot phase. The Containers page explains the disabled state without a sample timestamp. Containers and the Overview summary exclude disabled rows from their resource and attention counts. The browser checks cover the totals, Docker pagination and refresh alongside disabled Kubernetes in both themes. Native WebView2 checks query and refresh a disposable profile with both Kubernetes policies. The feature scope decision remains open. [Containers rendering](../../src/components/infra/resource-panel.tsx) · [Browser checks](../infra-ui-check.mjs)
+
+GitHub Windows CI passed on PR #3 at `df63173` and on its merged `main` commit `8acb7a6`. The checkpoint branch now also triggers Windows CI on push so future backup checkpoints receive hosted validation. [PR #3 Windows CI](https://github.com/Darkhorse31/Tracelyn/actions/runs/47086696842) · [Merged Windows CI](https://github.com/Darkhorse31/Tracelyn/actions/runs/47086740876)
+
 ### Proposed first cleanup after the security foundation
 
 Use Kubernetes as the first default-off integration. Gate its worker and the Kubernetes checks inside the shared presence probe in one change. Apply the same policy to snapshot requests and manual refresh so older links cannot start work or show misleading loading states. Keep Docker active on the shared Containers route and preserve stored settings. Verify zero Kubernetes probes during startup, background polling and manual refresh, with Docker still working. Use the same approach for queues and HAProxy once this pilot passes. [Retirement dependencies](feature-matrix.md)

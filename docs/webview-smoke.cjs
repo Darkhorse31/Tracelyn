@@ -1,4 +1,4 @@
-// Windows only. node docs/webview-smoke.cjs <verification node_modules> <cargo test executable> [--dev]
+// Windows only. node docs/webview-smoke.cjs <verification node_modules> <cargo test executable> [--dev] [--kubernetes-disabled]
 const assert = require("node:assert/strict");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs/promises");
@@ -61,9 +61,10 @@ async function getPort() {
 }
 
 async function run() {
-  const [modules, executable, mode] = process.argv.slice(2);
+  const [modules, executable, ...modes] = process.argv.slice(2);
   const { chromium } = createRequire(path.resolve(modules, "package.json"))("playwright");
-  const dev = mode === "--dev";
+  const dev = modes.includes("--dev");
+  const kubernetesDisabled = modes.includes("--kubernetes-disabled");
   const origin = dev ? "http://localhost:1420" : "http://tauri.localhost";
   const temp = await fs.realpath(os.tmpdir());
   const fixture = await fs.mkdtemp(path.join(temp, "tracelyn-webview-"));
@@ -71,7 +72,12 @@ async function run() {
   const cdp = `http://127.0.0.1:${port}`;
   const child = spawn(path.resolve(executable), ["webview::smoke::native_webview_fixture", "--ignored", "--exact"], {
     windowsHide: true,
-    env: { ...process.env, TRACELYN_WEBVIEW_FIXTURE: fixture, TRACELYN_WEBVIEW_PORT: String(port) },
+    env: {
+      ...process.env,
+      TRACELYN_WEBVIEW_FIXTURE: fixture,
+      TRACELYN_WEBVIEW_PORT: String(port),
+      TRACELYN_WEBVIEW_KUBERNETES: kubernetesDisabled ? "disabled" : "enabled",
+    },
     stdio: ["ignore", "inherit", "inherit"],
   });
   let spawnError;
@@ -113,10 +119,12 @@ async function run() {
       const server = await invoke("upsert_server", { input: {
         name: "WebView fixture", host: "fixture.invalid", port: 22, username: "fixture", authType: "key", labels: [],
       } });
-      const infra = await invoke("get_infra_snapshot", {
+      const infraRequest = {
         serverId: server.id, collectors: ["kubernetes", "docker_infra", "unknown"], summaryOnly: true,
-      });
+      };
+      const infra = await invoke("get_infra_snapshot", infraRequest);
       await invoke("refresh_infra", { serverId: server.id });
+      const refreshedInfra = await invoke("get_infra_snapshot", infraRequest);
       const removal = await invoke("delete_server", { id: server.id });
       await invoke("plugin:event|unlisten", { event, eventId });
       const error = (command, args) => invoke(command, args).then(() => null, (reason) => String(reason));
@@ -124,14 +132,17 @@ async function run() {
       const notification = await error("plugin:notification|is_permission_granted", {});
       const opener = await error("plugin:opener|open_url", {});
       const eventEmit = await error("plugin:event|emit", { event: "fixture", payload: [] });
-      return { servers, statuses, infra, removal, dialog, notification, opener, eventEmit };
+      return { servers, statuses, infra, refreshedInfra, removal, dialog, notification, opener, eventEmit };
     });
     assert.deepEqual(permissions.servers, []);
     assert.deepEqual(permissions.statuses, []);
-    assert.deepEqual(permissions.infra.map(({ collector, phase }) => [collector, phase]), [
-      ["docker_infra", "loading"],
-      ["kubernetes", "loading"],
-    ]);
+    for (const snapshots of [permissions.infra, permissions.refreshedInfra]) {
+      assert.deepEqual(snapshots.map(({ collector, phase }) => [collector, phase]), [
+        ["docker_infra", "loading"],
+        ["kubernetes", kubernetesDisabled ? "disabled" : "loading"],
+      ]);
+      if (kubernetesDisabled) assert.deepEqual(snapshots[1].rows, []);
+    }
     assert.equal(permissions.removal.cleanupPending, false);
     assert.match(permissions.dialog, /invalid args/i);
     assert.match(permissions.notification, /not allowed|denied/i);

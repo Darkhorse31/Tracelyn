@@ -14,6 +14,7 @@ pub enum Phase {
     Error,
     InstalledStopped,
     NotConfigured,
+    Disabled,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

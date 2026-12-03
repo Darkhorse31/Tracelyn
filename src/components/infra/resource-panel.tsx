@@ -26,6 +26,7 @@ const LABELS: Record<string, string> = {
   not_installed: "Not installed",
   installed_stopped: "Installed, stopped",
   not_configured: "Not configured",
+  disabled: "Disabled",
   auth_needed: "Authentication needed",
   permission_denied: "Permission denied",
   timed_out: "Timed out",
@@ -49,7 +50,7 @@ export function Status({ value }: { value: string }) {
     "scheduled",
     "success",
   ].includes(lower);
-  const muted = lower === "not_installed";
+  const muted = lower === "not_installed" || lower === "disabled";
   const info = lower === "not_configured";
   const bad = [
     "critical",
@@ -155,6 +156,18 @@ export function ResourcePanel({
   );
   const maxPage = Math.max(0, Math.ceil(rows.length / 25) - 1);
   const current = Math.min(page, maxPage);
+  if (snapshot?.phase === "disabled") {
+    return (
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>
+            <h3>{title}</h3>
+          </CardTitle>
+          <CardDescription>{snapshot.message}</CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
   return (
     <Card className="min-w-0">
       <CardHeader>

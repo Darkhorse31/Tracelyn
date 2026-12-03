@@ -52,8 +52,9 @@ export function InfraSummaryCard({ serverId }: { serverId: string }) {
           {GROUPS.map((group) => {
             const snapshots =
               data?.filter((s) => group.ids.includes(s.collector)) ?? [];
-            const resources = snapshots.reduce((n, s) => n + s.rows.length, 0);
-            const issues = snapshots.reduce(
+            const enabled = snapshots.filter((s) => s.phase !== "disabled");
+            const resources = enabled.reduce((n, s) => n + s.rows.length, 0);
+            const issues = enabled.reduce(
               (n, s) =>
                 n +
                 s.rows.filter((r) =>
@@ -71,13 +72,15 @@ export function InfraSummaryCard({ serverId }: { serverId: string }) {
             );
             const phase = !data
               ? "loading"
-              : issues
-                ? "warning"
-                : snapshots.some((s) => s.phase === "ok")
-                  ? "ok"
-                  : snapshots.some((s) => s.phase === "partial")
-                    ? "partial"
-                    : "unknown";
+              : snapshots.length > 0 && enabled.length === 0
+                ? "disabled"
+                : issues
+                  ? "warning"
+                  : enabled.some((s) => s.phase === "ok")
+                    ? "ok"
+                    : enabled.some((s) => s.phase === "partial")
+                      ? "partial"
+                      : "unknown";
             return (
               <Link
                 key={group.to}
@@ -90,7 +93,9 @@ export function InfraSummaryCard({ serverId }: { serverId: string }) {
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {data
-                    ? `${resources} resources · ${issues} need attention`
+                    ? phase === "disabled"
+                      ? "Collection is disabled"
+                      : `${resources} resources · ${issues} need attention`
                     : "Waiting for samples"}
                 </p>
               </Link>

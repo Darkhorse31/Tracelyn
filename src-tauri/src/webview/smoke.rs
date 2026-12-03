@@ -19,13 +19,15 @@ fn native_webview_fixture() {
     let events = Arc::new(EventHub::new());
     let connections = ConnectionManager::new(host_keys.clone(), events.clone());
     let state = AppState::with_metrics(config, host_keys, events, connections, MetricStore::open_in_memory().unwrap());
+    let kubernetes_enabled = std::env::var("TRACELYN_WEBVIEW_KUBERNETES").as_deref() != Ok("disabled");
+    let infra_state = crate::infra::InfraState::with_kubernetes_enabled(kubernetes_enabled);
 
     let mut context = tauri::generate_context!();
     let window = &mut context.config_mut().app.windows[0];
     window.visible = false;
     window.data_directory = Some(fixture.join("browser"));
     window.additional_browser_args = Some(format!("--remote-debugging-port={port} --remote-debugging-address=127.0.0.1"));
-    let app = crate::app_builder(state).any_thread().build(context).unwrap();
+    let app = crate::app_builder(state, infra_state).any_thread().build(context).unwrap();
     let handle = app.handle().clone();
     let stop = fixture.join("stop");
     std::thread::spawn(move || {
