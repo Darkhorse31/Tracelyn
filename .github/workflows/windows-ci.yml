@@ -70,9 +70,32 @@ jobs:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
         run: ./scripts/audit-rust.ps1
 
+  installer-smoke:
+    if: github.event_name == 'push'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      RUST_TOOLCHAIN: "1.100.0"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.15.0"
+          package-manager-cache: false
+
+      - name: Install locked frontend dependencies
+        run: npm.cmd ci
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --no-self-update
+
       - name: Build Windows debug installers
         id: windows_installers
-        if: github.event_name == 'push'
         env:
           RUSTUP_TOOLCHAIN: ${{ env.RUST_TOOLCHAIN }}
         run: npm.cmd run tauri -- build --debug --ci --no-sign -- --locked

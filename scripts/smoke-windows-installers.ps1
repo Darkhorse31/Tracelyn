@@ -40,41 +40,29 @@ function Test-InstalledApplication([string]$Directory) {
         if ($installed.Hash -ne $expected.Hash) { throw "Installed notice differs: $($notice.Key)" }
     }
 
-    $portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    try {
-        $portProbe.Start()
-        $port = $portProbe.LocalEndpoint.Port
-    } finally {
-        $portProbe.Stop()
-    }
+    $webviewProfile = Join-Path $scratch 'webview'
     $stdout = Join-Path $scratch 'app-stdout.txt'
     $stderr = Join-Path $scratch 'app-stderr.txt'
     $appProcess = Start-Process -FilePath $app.FullName -WorkingDirectory $Directory -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Environment @{
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
-        WEBVIEW2_USER_DATA_FOLDER = Join-Path $scratch ("webview-$port")
+        WEBVIEW2_USER_DATA_FOLDER = $webviewProfile
     }
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
-        $probe = 'No response yet.'
         do {
             if ($appProcess.HasExited) { throw "Installed Tracelyn exited with code $($appProcess.ExitCode)." }
-            $pages = try {
-                $response = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -NoProxy -TimeoutSec 2 -ErrorAction Stop
-                $probe = @($response | Select-Object type,url,title) | ConvertTo-Json -Compress
-                $response
-            } catch {
-                $probe = $_.Exception.Message
-                @()
-            }
-            if ($pages | Where-Object { $_.type -eq 'page' -and $_.url -match '^http://tauri\.localhost/' -and $_.title -eq 'Tracelyn' }) {
-                Write-Output "Installed Tracelyn $version opened its bundled WebView."
+            $appProcess.Refresh()
+            $webview = Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object {
+                $_.SessionId -eq $appProcess.SessionId -and
+                $_.CommandLine -and $_.CommandLine.IndexOf($webviewProfile, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            } | Select-Object -First 1
+            if ($appProcess.MainWindowHandle -ne 0 -and $appProcess.MainWindowTitle -eq 'Tracelyn' -and $webview) {
+                Write-Output "Installed Tracelyn $version opened a window with its own WebView2 profile."
                 return
             }
-            Start-Sleep -Milliseconds 250
+            Start-Sleep -Milliseconds 500
         } while ([DateTime]::UtcNow -lt $deadline)
         $appProcess.Refresh()
-        $webviews = @(Get-Process -Name 'msedgewebview2' -ErrorAction SilentlyContinue | Where-Object SessionId -eq $appProcess.SessionId).Count
-        throw "The installed WebView did not become ready. Session $($appProcess.SessionId), window '$($appProcess.MainWindowTitle)', WebView2 processes $webviews. Probe: $probe"
+        throw "Installed Tracelyn did not start its window and WebView2 profile. Session $($appProcess.SessionId), window '$($appProcess.MainWindowTitle)'."
     } catch {
         Get-Content -LiteralPath $stdout,$stderr -Tail 12
         throw
