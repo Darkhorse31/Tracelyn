@@ -9,6 +9,86 @@ use crate::storage::MetricStore;
 use serde_json::json;
 use std::sync::Arc;
 
+#[test]
+fn copied_release_profile_retains_server_trust_and_metric_history() {
+    use crate::secrets::SecretKind;
+    use crate::storage::query_metrics;
+    use russh::keys::PublicKey;
+    use rusqlite::Connection;
+    use std::fs;
+
+    let backup = std::env::temp_dir().join(format!("tracelyn-upgrade-{}", uuid::Uuid::new_v4()));
+    let restored = backup.join("restored");
+    fs::create_dir(&backup).unwrap();
+    fs::create_dir(&restored).unwrap();
+    fs::write(
+        backup.join("config.json"),
+        r#"{"servers":[{"id":"release-server","name":"Legacy profile","host":"fixture.invalid","port":22,"username":"monitor","authType":"key","keyPath":"fixture-key"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        backup.join("known_hosts.json"),
+        r#"{"entries":{"fixture.invalid:22":"SHA256:bbXpuKG6zhzdmnxq256TlqzFBzRl2f6OOg722cYNbU8="}}"#,
+    )
+    .unwrap();
+
+    // Seed the published v1.0.0 rollup table independently of the current schema.
+    let legacy = Connection::open(backup.join("metrics.db")).unwrap();
+    legacy
+        .execute_batch(
+            "CREATE TABLE metric_rollup (
+                server_id TEXT NOT NULL,
+                metric_key TEXT NOT NULL,
+                bucket_ts_ms INTEGER NOT NULL,
+                min_value REAL NOT NULL,
+                max_value REAL NOT NULL,
+                avg_value REAL NOT NULL,
+                sample_count INTEGER NOT NULL,
+                PRIMARY KEY (server_id, metric_key, bucket_ts_ms)
+            );
+            INSERT INTO metric_rollup VALUES ('release-server', 'cpu.usage', 60000, 10, 30, 20, 3);",
+        )
+        .unwrap();
+    legacy.close().unwrap();
+    for name in ["config.json", "known_hosts.json", "metrics.db"] {
+        fs::copy(backup.join(name), restored.join(name)).unwrap();
+    }
+
+    let config = ConfigStore::load_from(restored.join("config.json")).unwrap();
+    let profile = config.get_server("release-server").unwrap();
+    assert_eq!(profile.auth_type, AuthType::Key);
+    assert_eq!(profile.key_path.as_deref(), Some("fixture-key"));
+    assert_eq!(
+        SecretKind::KeyPassphrase.account(&profile.id),
+        "server:release-server:key_passphrase"
+    );
+    let host_keys = HostKeyStore::load_from(restored.join("known_hosts.json")).unwrap();
+    let key = PublicKey::from_openssh(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea",
+    )
+    .unwrap();
+    host_keys.verify(&profile.host, profile.port, &key).unwrap();
+
+    for _ in 0..2 {
+        let store = MetricStore::open(restored.join("metrics.db")).unwrap();
+        let result =
+            query_metrics(&store, &profile.id, "cpu.usage", 0, 8 * 86_400_000, false).unwrap();
+        assert_eq!(result.points.len(), 1);
+        let point = &result.points[0];
+        assert_eq!(
+            (point.ts_ms, point.value, point.min, point.max),
+            (60_000, 20.0, Some(10.0), Some(30.0))
+        );
+    }
+
+    for directory in [&restored, &backup] {
+        for name in ["config.json", "known_hosts.json", "metrics.db"] {
+            fs::remove_file(directory.join(name)).unwrap();
+        }
+        fs::remove_dir(directory).unwrap();
+    }
+}
+
 fn fixture_state() -> AppState {
     let path = std::env::temp_dir().join(format!("tracelyn-ipc-{}", uuid::Uuid::new_v4()));
     let mut config = ConfigStore::load_from(path.join("config.json")).unwrap();

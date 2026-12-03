@@ -117,6 +117,12 @@ The production worker loop can now be tested with a recording sampler. With the 
 
 GitHub Windows CI passed on PR #3 at `df63173` and on its merged `main` commit `8acb7a6`. The checkpoint branch now also triggers Windows CI on push so future backup checkpoints receive hosted validation. [PR #3 Windows CI](https://github.com/Darkhorse31/Tracelyn/actions/runs/47086696842) · [Merged Windows CI](https://github.com/Darkhorse31/Tracelyn/actions/runs/47086740876)
 
+The hosted Windows debug installer smoke passed for MSI and NSIS at `5ed2abc`. It verified installed version `0.1.0`, notice hashes, launch into a Tracelyn window with its own WebView2 process, and uninstall. Repeat the checks with signed candidates as part of the Phase 09 release walkthrough. [Installer verification](build-baseline.md#tr-0204-windows-installer-smoke)
+
+### TR-0205 profile preservation baseline
+
+A disposable profile test copied release-format configuration, saved SSH trust and a SQLite rollup seeded with the `v1.0.0` table definition. The current loaders kept the server ID, SSH key-file and credential account references, and saved SSH fingerprint. The metrics startup and query returned the same rollup on both opens of the restored copy. All 178 regular Rust tests passed on Windows. The test covers the credential identifier and samples one historical table. Signed installer upgrade, Windows Credential Manager recovery after forced exit and the full migration and rollback matrix remain open. [Release tag](https://github.com/Darkhorse31/Tracelyn/tree/v1.0.0) · [Profile regression test](../../src-tauri/src/commands/tests.rs)
+
 ### Proposed first cleanup after the security foundation
 
 Use Kubernetes as the first default-off integration. Gate its worker and the Kubernetes checks inside the shared presence probe in one change. Apply the same policy to snapshot requests and manual refresh so older links cannot start work or show misleading loading states. Keep Docker active on the shared Containers route and preserve stored settings. Verify zero Kubernetes probes during startup, background polling and manual refresh, with Docker still working. Use the same approach for queues and HAProxy once this pilot passes. [Retirement dependencies](feature-matrix.md)
