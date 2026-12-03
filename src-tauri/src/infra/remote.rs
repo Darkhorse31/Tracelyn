@@ -134,11 +134,12 @@ fn failure(name: &str, raw: &str, code: u32) -> Snapshot {
 
 pub async fn run(app: &AppHandle, session: &SshSession, server: &str) {
     let slots = Semaphore::new(3);
+    let presence_command = scripts::presence(app.state::<InfraState>().policy.kubernetes_enabled);
     let presence = Arc::new(Mutex::new(String::new()));
     let presence_refresh = presence.clone();
     let refresh = async {
         loop {
-            if let Ok(out) = execute(session, &slots, scripts::PRESENCE).await {
+            if let Ok(out) = execute(session, &slots, &presence_command).await {
                 *presence_refresh.lock().await = out.text;
             }
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -147,25 +148,25 @@ pub async fn run(app: &AppHandle, session: &SshSession, server: &str) {
     // Each loop has its own clock and error boundary. No infrastructure work is awaited by system polling.
     tokio::join!(
         refresh,
-        worker(app, session, server, &slots, "mysql", 30, presence.clone()),
-        worker(app, session, server, &slots, "postgres", 30, presence.clone()),
-        worker(app, session, server, &slots, "mongo", 30, presence.clone()),
-        worker(app, session, server, &slots, "rabbitmq", 30, presence.clone()),
-        worker(app, session, server, &slots, "kafka", 60, presence.clone()),
-        worker(app, session, server, &slots, "haproxy", 30, presence.clone()),
-        worker(app, session, server, &slots, "nginx_upstreams", 60, presence.clone()),
-        worker(app, session, server, &slots, "traefik", 30, presence.clone()),
-        worker(app, session, server, &slots, "caddy", 30, presence.clone()),
-        worker(app, session, server, &slots, "docker_infra", 30, presence.clone()),
-        worker(app, session, server, &slots, "kubernetes", 60, presence.clone()),
-        worker(app, session, server, &slots, "certificates", 3600, presence.clone()),
-        worker(app, session, server, &slots, "cron", 300, presence.clone()),
-        worker(app, session, server, &slots, "capacity", 300, presence.clone()),
-        worker(app, session, server, &slots, "ssh_security", 60, presence.clone()),
-        worker(app, session, server, &slots, "ports", 60, presence.clone()),
-        worker(app, session, server, &slots, "updates", 1800, presence.clone()),
-        worker(app, session, server, &slots, "fail2ban", 60, presence.clone()),
-        worker(app, session, server, &slots, "last_logins", 300, presence.clone())
+        worker(app, session, server, &slots, "mysql", presence.clone()),
+        worker(app, session, server, &slots, "postgres", presence.clone()),
+        worker(app, session, server, &slots, "mongo", presence.clone()),
+        worker(app, session, server, &slots, "rabbitmq", presence.clone()),
+        worker(app, session, server, &slots, "kafka", presence.clone()),
+        worker(app, session, server, &slots, "haproxy", presence.clone()),
+        worker(app, session, server, &slots, "nginx_upstreams", presence.clone()),
+        worker(app, session, server, &slots, "traefik", presence.clone()),
+        worker(app, session, server, &slots, "caddy", presence.clone()),
+        worker(app, session, server, &slots, "docker_infra", presence.clone()),
+        worker(app, session, server, &slots, super::registry::KUBERNETES, presence.clone()),
+        worker(app, session, server, &slots, "certificates", presence.clone()),
+        worker(app, session, server, &slots, "cron", presence.clone()),
+        worker(app, session, server, &slots, "capacity", presence.clone()),
+        worker(app, session, server, &slots, "ssh_security", presence.clone()),
+        worker(app, session, server, &slots, "ports", presence.clone()),
+        worker(app, session, server, &slots, "updates", presence.clone()),
+        worker(app, session, server, &slots, "fail2ban", presence.clone()),
+        worker(app, session, server, &slots, "last_logins", presence.clone())
     );
 }
 async fn worker(
@@ -174,9 +175,11 @@ async fn worker(
     server: &str,
     slots: &Semaphore,
     name: &str,
-    seconds: u64,
     presence: Arc<Mutex<String>>,
 ) {
+    let Some(seconds) = app.state::<InfraState>().policy.remote_interval_secs(name) else {
+        return;
+    };
     let mut previous: Option<Snapshot> = None;
     let mut generation = 0;
     loop {

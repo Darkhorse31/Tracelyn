@@ -1,6 +1,73 @@
 use super::{cron, model::*, nginx, parsers, scripts};
 
 #[test]
+fn kubernetes_policy_gates_worker_interval_and_presence_together() {
+    use super::registry::{Policy, KUBERNETES};
+
+    let enabled = Policy::default();
+    let disabled = Policy {
+        kubernetes_enabled: false,
+    };
+    assert_eq!(enabled.remote_interval_secs(KUBERNETES), Some(60));
+    assert_eq!(disabled.remote_interval_secs(KUBERNETES), None);
+    assert_eq!(disabled.remote_interval_secs("docker_infra"), Some(30));
+    assert_eq!(disabled.remote_interval_secs("uptime"), None);
+    assert_eq!(disabled.remote_interval_secs("unknown"), None);
+
+    let legacy_presence = scripts::presence(enabled.kubernetes_enabled);
+    let filtered_presence = scripts::presence(disabled.kubernetes_enabled);
+    assert!(legacy_presence.contains(" docker kubectl k3s "));
+    assert!(!filtered_presence.contains("kubectl"));
+    assert!(!filtered_presence.contains("k3s"));
+    assert_eq!(
+        legacy_presence.replace(" kubectl k3s", ""),
+        filtered_presence
+    );
+    assert!(filtered_presence.contains("docker ps --format"));
+}
+
+#[test]
+fn disabled_kubernetes_status_overrides_a_cached_sample() {
+    use super::{
+        registry::{Policy, KUBERNETES},
+        InfraState,
+    };
+
+    let infra = InfraState {
+        policy: Policy {
+            kubernetes_enabled: false,
+        },
+        ..InfraState::default()
+    };
+    let server = "fixture";
+    infra.put(
+        server,
+        Snapshot::ok(KUBERNETES, vec![Resource::new("old-pod", "running")]),
+    );
+    infra.put(server, Snapshot::ok("docker_infra", vec![]));
+
+    let disabled = infra.disabled_snapshot(KUBERNETES).unwrap();
+    assert_eq!(disabled.phase, Phase::NotConfigured);
+    assert!(disabled.rows.is_empty());
+    assert_eq!(
+        infra.collector_phase(server, KUBERNETES).as_deref(),
+        Some("not_configured")
+    );
+    assert_eq!(
+        infra.collector_phase(server, "docker_infra").as_deref(),
+        Some("ok")
+    );
+    let diagnostics = infra.diagnostics(server);
+    assert!(diagnostics.iter().any(|row| {
+        row.collector == "infra:kubernetes" && row.message.contains("Kubernetes collection is disabled")
+    }));
+    assert!(diagnostics.iter().any(|row| {
+        row.collector == "infra:docker_infra" && row.message.contains("Ok")
+    }));
+    assert_eq!(infra.snapshots.lock()[server][KUBERNETES].rows[0].id, "old-pod");
+}
+
+#[test]
 fn removal_history_cleanup_rolls_back_on_sql_error_and_resumes_after_reload() {
     use crate::config::{AuthType, ConfigError, ConfigStore, ServerRecord};
 

@@ -125,27 +125,3 @@ pub struct CheckView {
     pub check: UptimeCheck,
     pub history: Vec<CheckResult>,
 }
-
-pub const COLLECTORS: &[&str] = &[
-    "mysql",
-    "postgres",
-    "mongo",
-    "rabbitmq",
-    "kafka",
-    "haproxy",
-    "nginx_upstreams",
-    "traefik",
-    "caddy",
-    "docker_infra",
-    "kubernetes",
-    "certificates",
-    "certificates_pc",
-    "uptime",
-    "cron",
-    "capacity",
-    "ssh_security",
-    "ports",
-    "updates",
-    "fail2ban",
-    "last_logins",
-];

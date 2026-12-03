@@ -113,6 +113,10 @@ async function run() {
       const server = await invoke("upsert_server", { input: {
         name: "WebView fixture", host: "fixture.invalid", port: 22, username: "fixture", authType: "key", labels: [],
       } });
+      const infra = await invoke("get_infra_snapshot", {
+        serverId: server.id, collectors: ["kubernetes", "docker_infra", "unknown"], summaryOnly: true,
+      });
+      await invoke("refresh_infra", { serverId: server.id });
       const removal = await invoke("delete_server", { id: server.id });
       await invoke("plugin:event|unlisten", { event, eventId });
       const error = (command, args) => invoke(command, args).then(() => null, (reason) => String(reason));
@@ -120,10 +124,14 @@ async function run() {
       const notification = await error("plugin:notification|is_permission_granted", {});
       const opener = await error("plugin:opener|open_url", {});
       const eventEmit = await error("plugin:event|emit", { event: "fixture", payload: [] });
-      return { servers, statuses, removal, dialog, notification, opener, eventEmit };
+      return { servers, statuses, infra, removal, dialog, notification, opener, eventEmit };
     });
     assert.deepEqual(permissions.servers, []);
     assert.deepEqual(permissions.statuses, []);
+    assert.deepEqual(permissions.infra.map(({ collector, phase }) => [collector, phase]), [
+      ["docker_infra", "loading"],
+      ["kubernetes", "loading"],
+    ]);
     assert.equal(permissions.removal.cleanupPending, false);
     assert.match(permissions.dialog, /invalid args/i);
     assert.match(permissions.notification, /not allowed|denied/i);

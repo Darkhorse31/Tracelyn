@@ -5,6 +5,7 @@ pub mod model;
 mod nginx;
 mod parsers;
 mod presence;
+mod registry;
 pub mod remote;
 mod scripts;
 mod store;
@@ -23,6 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tauri::{AppHandle, Manager, State};
 
 pub struct InfraState {
+    policy: registry::Policy,
     snapshots: Mutex<HashMap<String, BTreeMap<String, Snapshot>>>,
     generations: Mutex<HashMap<String, u64>>,
     local_slots: std::sync::Arc<tokio::sync::Semaphore>,
@@ -30,6 +32,7 @@ pub struct InfraState {
 impl Default for InfraState {
     fn default() -> Self {
         Self {
+            policy: registry::Policy::default(),
             snapshots: Mutex::default(),
             generations: Mutex::default(),
             local_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
@@ -37,6 +40,17 @@ impl Default for InfraState {
     }
 }
 impl InfraState {
+    fn disabled_snapshot(&self, collector: &str) -> Option<Snapshot> {
+        self.policy.is_disabled(collector).then(|| {
+            Snapshot::problem(
+                collector,
+                Phase::NotConfigured,
+                "Kubernetes collection is disabled.",
+                "Docker collection remains available on the Containers page.",
+            )
+        })
+    }
+
     pub fn put(&self, server: &str, mut snapshot: Snapshot) {
         if snapshot.rows.len() > 1000 {
             snapshot.rows.truncate(1000);
@@ -135,12 +149,17 @@ impl InfraState {
     pub fn diagnostics(&self, server: &str) -> Vec<DiagnosticEntry> {
         let snapshots = self.snapshots.lock();
         let map = snapshots.get(server);
-        COLLECTORS.iter().map(|name| {
-            let snapshot=map.and_then(|m|m.get(*name));
+        registry::COLLECTORS.iter().map(|collector| {
+            let name = collector.id;
+            let disabled = self.disabled_snapshot(name);
+            let snapshot = disabled.as_ref().or_else(|| map.and_then(|m| m.get(name)));
             DiagnosticEntry{collector:format!("infra:{name}"),status:match snapshot.map(|s|s.phase) {Some(Phase::Ok)=>DiagnosticStatus::Ok,Some(Phase::Error|Phase::PermissionDenied|Phase::TimedOut)=>DiagnosticStatus::Error,_=>DiagnosticStatus::Warning},message:snapshot.map(|s|format!("{:?}: {}",s.phase,s.message)).unwrap_or_else(||"Waiting for the first infrastructure sample".into()),fix_hint:snapshot.and_then(|s|s.fix_hint.clone()).or_else(||if snapshot.is_none(){Some("Connect the server. PC checks start after a domain is discovered or a check is added.".into())}else{None})}
         }).collect()
     }
     pub fn collector_phase(&self, server: &str, collector: &str) -> Option<String> {
+        if self.policy.is_disabled(collector) {
+            return Some("not_configured".into());
+        }
         let snapshots = self.snapshots.lock();
         let phase = snapshots.get(server)?.get(collector)?.phase;
         Some(
@@ -245,16 +264,20 @@ pub fn get_infra_snapshot(
         state.runtime(&server_id).status,
         ConnectionStatus::Connected | ConnectionStatus::Degraded
     );
-    Ok(COLLECTORS
+    Ok(registry::COLLECTORS
         .iter()
+        .map(|collector| collector.id)
         .filter(|name| {
             collectors
                 .as_ref()
-                .map(|ids| ids.iter().any(|id| id == **name))
+                .map(|ids| ids.iter().any(|id| id == *name))
                 .unwrap_or(true)
         })
         .map(|name| {
-            map.and_then(|m| m.get(*name))
+            if let Some(disabled) = infra.disabled_snapshot(name) {
+                return disabled;
+            }
+            map.and_then(|m| m.get(name))
                 .map(|s| {
                     let rows = s
                         .rows

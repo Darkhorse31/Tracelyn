@@ -105,6 +105,12 @@ Before the next public release, verify the release tag, Windows executable versi
 
 On 2026-12-02, Windows bundling added the project license, third-party notices and Rust library copyright report. The unsigned debug and optimized MSI and NSIS packages contained the three files with matching SHA-256 digests and embedded application version `0.1.0`. The packaged text includes the OFL notices and the verified MPL source locations. Release signing and the live installer walkthrough remain open. [Installer verification](build-baseline.md#bundled-notice-verification)
 
+### TR-0203 infrastructure registry checkpoint
+
+On 2026-12-03 the owner asked to continue after enabling private reporting. The first backend registry slice centralizes infrastructure collector IDs, snapshot order and SSH polling intervals. It gives the Kubernetes worker and shared presence command one policy and applies the same policy to snapshot and diagnostic reads. The disabled policy reports an explicit message using the existing `not_configured` response, skips the worker and omits the `kubectl` and `k3s` presence checks. Docker collection and cached Kubernetes records are preserved. The shipped default remains enabled until the feature scope review. [Infrastructure registry](../../src-tauri/src/infra/registry.rs) · [Collector tests](../../src-tauri/src/infra/tests.rs)
+
+The locked Windows suite passed 176 regular Rust tests. The bundled WebView2 smoke verified snapshot filtering and ordering for Docker, Kubernetes and an unknown collector ID, plus refresh on a disconnected synthetic profile. The default scheduler and presence inputs match the baseline. A restricted-host run with command counts remains the acceptance gate for the activated default-off pilot. [WebView smoke](../webview-smoke.cjs)
+
 ### Proposed first cleanup after the security foundation
 
 Use Kubernetes as the first default-off integration. Gate its worker and the Kubernetes checks inside the shared presence probe in one change. Apply the same policy to snapshot requests and manual refresh so older links cannot start work or show misleading loading states. Keep Docker active on the shared Containers route and preserve stored settings. Verify zero Kubernetes probes during startup, background polling and manual refresh, with Docker still working. Use the same approach for queues and HAProxy once this pilot passes. [Retirement dependencies](feature-matrix.md)
